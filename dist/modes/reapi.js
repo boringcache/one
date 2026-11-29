@@ -1,11 +1,12 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { isReapiMode } from '../modes';
 import { runNativeProcess } from '../core/native-process';
 import { adapterVerificationSpecs, applyAdapterSetupPlan, checkDirectCacheTagStatus, plannedCacheCheck, execBoringCache, getModeState, planningReadOnly, readBoundedJsonObject, requireAdapterSetupPlan, resolveAdapterCliPlan, resolvePreferredPort, saveModeState, saveProxyModeState, setProxyOutputs, startPortableCacheProxy, stopProxyFromState, } from './shared';
 export async function runReapiRestore(plan, inputs) {
     const mode = plan.mode;
-    if (!['bazel-reapi', 'moon', 'pants', 'buck2', 'sbt'].includes(mode))
+    if (!isReapiMode(mode))
         throw new Error(`Expected a REAPI adapter, got ${mode}.`);
     const requestedPort = await resolvePreferredPort(inputs.proxyPort, 'proxy-port');
     const cliPlan = await resolveAdapterCliPlan(mode, plan.workspace, plan.workingDirectory, '', requestedPort, planningReadOnly(inputs), { failOnCacheError: inputs.failOnCacheError });

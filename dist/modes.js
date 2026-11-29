@@ -30,3 +30,13 @@ export function normalizeMode(value) {
 export function resolveModeSpec(mode) {
     return { requested: mode, resolved: mode };
 }
+// These native modes pass cache-profiles to their own CLI adapter, which
+// resolves them in place of [adapters.<mode>].profiles. Every other mode
+// treats cache-profiles as an archive selection.
+export function modeSelectsAdapterProfiles(mode) {
+    return mode === 'cargo';
+}
+const reapiModes = ['bazel-reapi', 'moon', 'pants', 'buck2', 'sbt'];
+export function isReapiMode(mode) {
+    return reapiModes.some(candidate => candidate === mode);
+}

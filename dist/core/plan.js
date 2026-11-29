@@ -3,7 +3,7 @@ import * as exec from '@actions/exec';
 import { hasBrokeredWorkloadIdentity } from './auth';
 import { execBoringCache } from './setup';
 import { requireCliVerificationTags } from './tags';
-import { resolveModeSpec, } from '../modes';
+import { modeSelectsAdapterProfiles, resolveModeSpec, } from '../modes';
 function splitEntriesInput(entries) {
     const values = [];
     let current = '';
@@ -23,6 +23,12 @@ function splitEntriesInput(entries) {
     }
     values.push(current);
     return values.filter((entry) => entry.trim());
+}
+export function cacheProfileNames(input) {
+    return splitEntriesInput(input).map((entry) => entry.trim());
+}
+export function cacheProfileArgs(profiles) {
+    return profiles.flatMap((profile) => ['--profile', profile]);
 }
 function parseCliVersion(version) {
     const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
@@ -60,10 +66,7 @@ export async function resolveCliCapabilityVersion(version) {
     return match[1];
 }
 export function archiveRunArgs(profiles, policy) {
-    const args = ['run'];
-    for (const profile of profiles) {
-        args.push('--profile', profile);
-    }
+    const args = ['run', ...cacheProfileArgs(profiles)];
     if (policy.stage) {
         args.push('--stage');
     }
@@ -107,15 +110,18 @@ export function requireMachineConnectionWorkspace(plan) {
         throw new Error('The BoringCache CLI plan did not resolve the Machine connection workspace. Update the CLI and runner supervisor to versions that support the approved binding workspace.');
     }
 }
+function noArchiveEntries() {
+    return {
+        entries: '',
+        profiles: [],
+        envVars: {},
+        verificationTags: [],
+    };
+}
 export async function buildArchiveEntries(inputs) {
-    const cacheProfiles = splitEntriesInput(inputs.cacheProfiles).map((entry) => entry.trim());
+    const cacheProfiles = cacheProfileNames(inputs.cacheProfiles);
     if (cacheProfiles.length === 0) {
-        return {
-            entries: '',
-            profiles: [],
-            envVars: {},
-            verificationTags: [],
-        };
+        return noArchiveEntries();
     }
     const plan = await runDryRunPlan(inputs.workingDirectory, cacheProfiles, inputs);
     requireMachineConnectionWorkspace(plan);
@@ -149,7 +155,9 @@ export function validateOneInputs(modeSpec, archiveEntries) {
 }
 export async function buildPlan(inputs) {
     const modeSpec = resolveModeSpec(inputs.mode);
-    const archiveEntries = await buildArchiveEntries(inputs);
+    const adapterSelectsProfiles = modeSelectsAdapterProfiles(modeSpec.resolved);
+    const adapterProfiles = adapterSelectsProfiles ? cacheProfileNames(inputs.cacheProfiles) : [];
+    const archiveEntries = adapterSelectsProfiles ? noArchiveEntries() : await buildArchiveEntries(inputs);
     validateOneInputs(modeSpec, archiveEntries.entries);
     const workspace = archiveEntries.workspace || '';
     if (!workspace && modeSpec.resolved === 'archive') {
@@ -166,6 +174,7 @@ export async function buildPlan(inputs) {
         archiveEntries: archiveEntries.entries,
         archiveProfiles: archiveEntries.profiles,
         archiveVerificationTags: archiveEntries.verificationTags,
+        adapterProfiles,
     };
 }
 export function getCacheTagPrefix(resolvedArchivePrefix) {

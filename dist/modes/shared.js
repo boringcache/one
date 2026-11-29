@@ -1,4 +1,4 @@
-import { requireMachineConnectionWorkspace } from '../core/plan';
+import { cacheProfileArgs, requireMachineConnectionWorkspace } from '../core/plan';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
@@ -237,6 +237,7 @@ export async function resolveAdapterCliPlan(adapter, workspace, workingDirectory
     if (workspace.trim()) {
         args.push('--workspace', workspace.trim());
     }
+    args.push(...cacheProfileArgs(options.profiles || []));
     const trimmedCacheTag = inputCacheTag.trim();
     if (trimmedCacheTag) {
         args.push('--tag', trimmedCacheTag);
@@ -288,7 +289,8 @@ export async function resolveAdapterCliPlan(adapter, workspace, workingDirectory
     }
     assertSupportedCliDryRunSchema(adapter, plan);
     requireMachineConnectionWorkspace(plan);
-    await preflightPlannedRequirements(adapter, plan, workingDirectory);
+    if (options.preflight !== false)
+        await preflightPlannedRequirements(adapter, plan, workingDirectory);
     return plan;
 }
 export async function startPortableCacheProxy(workspace, port, tag, readOnly = false, proxyPlan, failOnCacheError = false) {

@@ -5,10 +5,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { archiveRunArgs } from './core/plan';
 import { transferArtifact } from './core/artifacts';
-import { startWorkloadIdentity, stopWorkloadIdentity } from './core/workload-identity';
-import { applyTrustEnvPolicy, applyCliPlanEnv, actionEvidenceProductRefs, actionErrorMessage, buildActionTrustState, buildPlan, ensureBoringCache, ensureCiRunStartedAt, ensureXcodePlugin, execBoringCache, getActionState, getInputs, loadDiagnosticsConfig, SAVE_ALWAYS_ENVIRONMENT, prepareCandidateReceiptFile, publishCandidateOutputs, readLogTail, resolveCliCapabilityVersion, resolveTrustDecision, restorePhaseSummary, runDiagnosticsGroup, saveActionState, writeActionEvidence, writeActionFailureEvidence, } from './utils';
+import { removeWorkloadCredentials, startWorkloadIdentity, stopWorkloadIdentity, WorkloadSessionStartError, } from './core/workload-identity';
+import { applyTrustEnvPolicy, applyCliPlanEnv, actionEvidenceProductRefs, actionErrorMessage, buildActionTrustState, buildPlan, cacheUnavailablePhaseSummary, ensureBoringCache, ensureCiRunStartedAt, ensureXcodePlugin, execBoringCache, getActionState, getInputs, loadDiagnosticsConfig, SAVE_ALWAYS_ENVIRONMENT, prepareCandidateReceiptFile, publishCandidateOutputs, readLogTail, resolveCliCapabilityVersion, resolveTrustDecision, restorePhaseSummary, runDiagnosticsGroup, saveActionState, writeActionEvidence, writeActionFailureEvidence, } from './utils';
 import { DockerBuildFailure, runModeRestore } from './mode-handlers';
 import { readBoundedJsonObject } from './modes/shared';
+import { runWithoutCache } from './modes/session-unavailable';
 const MAX_RESTORE_DIAGNOSTIC_CHARS = 8_000;
 function appendRestoreDiagnostic(current, data) {
     return `${current}${data.toString()}`.slice(-MAX_RESTORE_DIAGNOSTIC_CHARS);
@@ -102,6 +103,27 @@ async function restoreArchiveProfiles(plan, inputs) {
     }
     return { hit: evidence.cache_hit, evaluated: true };
 }
+const CI_SESSION_UNAVAILABLE_ENV = 'BORINGCACHE_CI_SESSION_UNAVAILABLE';
+// fail-on-cache-error decides whether a Machine connection that cannot start
+// fails the job, as for `boringcache ci run`. No static credential replaces it.
+async function startWorkloadSession(inputs) {
+    try {
+        await startWorkloadIdentity();
+        return true;
+    }
+    catch (error) {
+        if (!(error instanceof WorkloadSessionStartError) || inputs.failOnCacheError || inputs.failOnCacheMiss || inputs.artifact) {
+            throw error;
+        }
+        await stopWorkloadIdentity();
+        removeWorkloadCredentials();
+        // CLI commands started by this step must not fall back to a credential
+        // saved in the runner's BoringCache config either.
+        process.env[CI_SESSION_UNAVAILABLE_ENV] = '1';
+        core.warning(`${error.message} The job continues without BoringCache access because fail-on-cache-error is false; set it to true to fail the job instead.`);
+        return false;
+    }
+}
 export async function run() {
     const originalCwd = process.cwd();
     let restoreFailureContext = {};
@@ -127,10 +149,24 @@ export async function run() {
             installedCliVersion = await ensureBoringCache(buildCliSetupOptions(inputs, cliPlatform))
                 || inputs.cliVersion;
         }
-        if (inputs.mode.trim().toLowerCase() === 'xcode') {
+        const mode = inputs.mode.trim().toLowerCase();
+        if (mode === 'xcode') {
             await ensureXcodePlugin(installedCliVersion);
         }
-        await startWorkloadIdentity();
+        if (!await startWorkloadSession(inputs)) {
+            const commandExecuted = await runWithoutCache(inputs);
+            core.setOutput('cache-hit', 'false');
+            writeActionEvidence('restore', {
+                phase_status: 'completed',
+                phase_summary: cacheUnavailablePhaseSummary(),
+                mode,
+                working_directory: inputs.workingDirectory,
+                cache_hit: false,
+                cache_result: 'unavailable',
+                mode_evidence: { command_executed: commandExecuted },
+            }, actionEvidenceProductRefs(inputs.cliVersion));
+            return;
+        }
         const trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' ? 'restore' : inputs.trustPolicy);
         applyTrustEnvPolicy(trustDecision);
         const trustState = buildActionTrustState(trustDecision);

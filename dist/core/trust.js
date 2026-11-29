@@ -224,6 +224,7 @@ function validateTrustDecision(value, requested, forcedSource) {
             save: saveCapability,
         },
         env_policy: {
+            ...(envPolicy.static_credentials_disabled === true ? { static_credentials_disabled: true } : {}),
             restore_token_env: RESTORE_TOKEN_ENV,
             promote_restore_token_from: promote,
             revoke,

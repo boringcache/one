@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.50.0] - 2026-11-28
+
+### Added
+
+- `mode: cargo` accepts `cache-profiles`. The Cargo adapter resolves the selected profiles instead of `[adapters.cargo].profiles` for its plan, restore phase, post-step publish and committed wrapped command, so separate jobs in one workflow can each publish their own Cargo target tag. Other modes except `archive` still reject `cache-profiles`.
+
+### Changed
+
+- The Action installs BoringCache CLI v1.50.0 by default.
+
+- When the Machine connection cannot start, the Action skips optional cache setup. Docker and BuildKit builds and configured Cargo or REAPI commands still run if the CLI confirms it has disabled saved credentials. A command failure, a required cache hit, an Artifact transfer, or `fail-on-cache-error: true` fails the step.
+- When the CLI's Cargo restore phase reports a restored target, `mode: cargo` starts the compiler-cache proxy serving entries on demand instead of downloading them first. CLI releases that do not report the decision keep the previous startup.
+
+### Fixed
+
+- Report the CLI's redacted startup error when the Machine connection cannot start.
+
 ## [1.48.2] - 2026-11-15
 
 ### Changed
@@ -429,7 +446,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.48.2...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.50.0...HEAD
+[1.50.0]: https://github.com/boringcache/one/compare/v1.48.2...v1.50.0
 [1.48.2]: https://github.com/boringcache/one/compare/v1.48.1...v1.48.2
 [1.48.1]: https://github.com/boringcache/one/compare/v1.48.0...v1.48.1
 [1.48.0]: https://github.com/boringcache/one/compare/v1.47.0...v1.48.0

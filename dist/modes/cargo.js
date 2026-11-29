@@ -4,10 +4,22 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { hasSaveCredential, missingSaveTokenMessage, startRegistryProxy, stopRegistryProxy, } from '../core';
+import { cacheProfileArgs } from '../core/plan';
 import { compilerCacheModeState, finishCompilerCacheSave, sccacheServerLifecycle, sccacheStatsDetail, stopSccacheServer, } from './compiler-cache';
 import { actionProxyOptions, adapterVerificationSpecs, appendCliPublicationPolicy, checkDirectCacheTagStatus, plannedCacheCheck, plannedCacheHit, plannedProxyEnv, emptyDirectCacheTagCheckStatus, execBoringCache, exportEnvVars, readBoundedJsonObject, getModeState, planningReadOnly, resolveAdapterCliPlan, resolvePreferredPort, saveModeState, saveProxyModeState, setProxyOutputs, stopProxyFromState, } from './shared';
 const CARGO_FAILED_START_PROXY_STOP_TIMEOUT_MS = 10_000;
 const CARGO_LIFECYCLE_ENV = 'BORINGCACHE_CARGO_LIFECYCLE';
+/**
+ * The CLI-planned proxy command for this job: the CLI's on-demand command when
+ * its restore phase reports `on-demand`, which it does after a Cargo target
+ * restore, otherwise the planned command. The Action never builds proxy flags.
+ */
+export function restoredProxyCommand(proxy, restore) {
+    if (restore?.proxy_startup_mode === 'on-demand' && proxy.on_demand_command?.length) {
+        return proxy.on_demand_command;
+    }
+    return proxy.command;
+}
 function phaseEvidencePath(phase) {
     return path.join(os.tmpdir(), `boringcache-one-cargo-${phase}-${process.pid}.json`);
 }
@@ -53,7 +65,8 @@ export function cargoCompilerCacheTag(cargoPlan) {
 }
 export async function runCargoRestore(plan, inputs) {
     const requestedPort = await resolvePreferredPort(inputs.proxyPort, 'proxy-port');
-    const cargoPlan = await resolveAdapterCliPlan('cargo', plan.workspace, plan.workingDirectory, '', requestedPort, planningReadOnly(inputs), {});
+    const profiles = plan.adapterProfiles;
+    const cargoPlan = await resolveAdapterCliPlan('cargo', plan.workspace, plan.workingDirectory, '', requestedPort, planningReadOnly(inputs), { profiles });
     const wrappedCommand = cargoPlan.command || [];
     const jobLifecycle = wrappedCommand.length === 0;
     const targetEntry = (cargoPlan.archive_entries || []).find((entry) => entry.kind === 'cargo-target' || entry.requested === 'cargo-target');
@@ -124,6 +137,7 @@ export async function runCargoRestore(plan, inputs) {
         'cargo',
         '--workspace',
         cargoPlan.workspace,
+        ...cacheProfileArgs(profiles),
         '--port',
         String(cargoPlan.proxy.port),
         '--phase',
@@ -158,7 +172,10 @@ export async function runCargoRestore(plan, inputs) {
             port: cargoPlan.proxy.port,
             verbose: inputs.verbose,
             readOnly: cargoPlan.proxy.read_only,
-        }, cargoPlan.proxy, inputs.failOnCacheError));
+        }, {
+            ...cargoPlan.proxy,
+            command: restoredProxyCommand(cargoPlan.proxy, restoreEvidence),
+        }, inputs.failOnCacheError));
         proxyPort = proxy.port;
         exportEnvVars(plannedProxyEnv(cargoPlan, proxy.port));
         try {
@@ -184,6 +201,7 @@ export async function runCargoRestore(plan, inputs) {
     exportEnvVars({ [CARGO_LIFECYCLE_ENV]: 'active' });
     saveModeState('cargo-lifecycle', 'job');
     saveModeState('workspace', cargoPlan.workspace);
+    saveModeState('cargo-profiles', JSON.stringify(profiles));
     saveModeState('cargo-working-directory', plan.workingDirectory);
     saveModeState('cargo-read-only', String(cargoPlan.proxy.read_only));
     saveModeState('cargo-fail-on-cache-error', String(inputs.failOnCacheError));
@@ -221,6 +239,7 @@ export async function runCargoSave(options = {}) {
         return;
     }
     const workspace = getModeState('workspace');
+    const profiles = JSON.parse(getModeState('cargo-profiles') || '[]');
     const workingDirectory = getModeState('cargo-working-directory') || '.';
     const compilerCacheEnabled = getModeState('cargo-compiler-cache') === 'true';
     const readOnly = getModeState('cargo-read-only') === 'true';
@@ -240,6 +259,7 @@ export async function runCargoSave(options = {}) {
                     'cargo',
                     '--workspace',
                     workspace,
+                    ...cacheProfileArgs(profiles),
                     '--phase',
                     'save',
                     '--phase-evidence-json',
@@ -322,7 +342,14 @@ async function runWrappedCargoCommand(input) {
     const nativeEvidencePath = input.compilerCacheEnabled
         ? path.join(os.tmpdir(), `boringcache-one-cargo-native-${process.pid}-${Date.now()}.json`)
         : '';
-    const args = ['cargo', '--workspace', cargoPlan.workspace, '--port', String(cargoPlan.proxy.port)];
+    const args = [
+        'cargo',
+        '--workspace',
+        cargoPlan.workspace,
+        ...cacheProfileArgs(plan.adapterProfiles),
+        '--port',
+        String(cargoPlan.proxy.port),
+    ];
     appendCliPublicationPolicy(args, cargoPlan.proxy.read_only);
     if (inputs.failOnCacheError) {
         args.push('--fail-on-cache-error');

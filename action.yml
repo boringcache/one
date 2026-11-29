@@ -4,7 +4,7 @@ author: 'BoringCache'
 inputs:
   cli-version:
     description: 'Version of BoringCache CLI to install (e.g., v1.0.1). Set to "runner" to use whichever version the runner image preinstalled, which fails when it has none. Set to "skip" to disable automatic CLI setup.'
-    default: 'v1.48.2'
+    default: 'v1.50.0'
     required: false
   cli-platform:
     description: 'Optional canonical CLI target override for advanced diagnostics: linux-amd64, linux-arm64, linux-musl-amd64, linux-musl-arm64, macos-universal, windows-amd64, or windows-arm64.'
@@ -33,7 +33,7 @@ inputs:
     default: ''
     required: false
   cache-profiles:
-    description: 'Repo cache profile names from .boringcache.toml or boringcache.toml (comma-separated or newline-separated). Required for archive mode.'
+    description: 'Repo cache profile names from .boringcache.toml or boringcache.toml (comma-separated or newline-separated). Required for archive mode. With mode: cargo, the Cargo adapter uses these profiles instead of [adapters.cargo].profiles, so each job in a workflow can select its own Cargo target tag. Other modes reject it.'
     required: false
   gradle-home:
     description: 'Gradle user home for mode: gradle, exported as GRADLE_USER_HOME for later steps. Relative paths use working-directory. Omitted uses the CLI plan, including repo configuration and GRADLE_USER_HOME.'
@@ -48,11 +48,11 @@ inputs:
     required: false
   # CLI flags (passed directly to boringcache CLI)
   fail-on-cache-miss:
-    description: 'Fail the workflow if cache entry is not found (CLI --fail-on-cache-miss flag)'
+    description: 'Fail the step if the cache entry is missing or the Machine connection cannot start to check it.'
     default: 'false'
     required: false
   fail-on-cache-error:
-    description: 'Fail the workflow when cache restore, save, or proxy work fails. Defaults to false so a successful build remains successful; GitHub continue-on-error may still soften an explicitly strict step.'
+    description: 'Fail the workflow when cache restore, save, or proxy work fails, or when the Machine connection cannot start. Defaults to false so a successful build remains successful; GitHub continue-on-error may still soften an explicitly strict step.'
     default: 'false'
     required: false
   lookup-only:

@@ -2,6 +2,9 @@ export function redactEvidenceText(value) {
     const secretQueryFieldPattern = 'token|secret|password|credential|authorization|signature|sig|api[-_]?key|x-amz-security-token|x-amz-signature|x-goog-signature';
     const secretHeaderFieldPattern = 'token|secret|password|credential|signature|api[-_]?key|x-amz-security-token|x-amz-signature|x-goog-signature';
     let redacted = value
+        // Session and identity-provider JWTs can appear without a header or field name.
+        .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*/g, '***')
+        .replace(/("(?:access_token|refresh_token|id_token|subject_token|client_secret)"\s*:\s*")[^"]*"/gi, '$1***"')
         .replace(/(authorization):\s*Bearer\s+[^\s,;]+/gi, '$1: Bearer ***')
         .replace(/Bearer\s+[^\s,;]+/gi, 'Bearer ***')
         .replace(new RegExp(`(${secretQueryFieldPattern})=([^&\\s]+)`, 'gi'), '$1=***')

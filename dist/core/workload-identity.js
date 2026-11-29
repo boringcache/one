@@ -1,4 +1,5 @@
-import { routineInfo } from './diagnostics';
+import { readLogTail, routineInfo } from './diagnostics';
+import { redactEvidenceText } from './redaction';
 import * as core from '@actions/core';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
@@ -31,6 +32,26 @@ const timer = setInterval(() => {
 }, 100);
 `;
 export class WorkloadIdentityError extends Error {
+}
+// The Machine connection could not start. Callers apply fail-on-cache-error;
+// configuration errors keep the base class and always fail.
+export class WorkloadSessionStartError extends WorkloadIdentityError {
+}
+const WORKLOAD_CREDENTIAL_ENV = [
+    'BORINGCACHE_RESTORE_TOKEN', 'BORINGCACHE_STAGE_TOKEN', 'BORINGCACHE_SAVE_TOKEN',
+    'BORINGCACHE_ADMIN_TOKEN', 'BORINGCACHE_API_TOKEN', 'BORINGCACHE_TOKEN',
+    'BORINGCACHE_TOKEN_FILE',
+    'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+    'CIRCLE_OIDC_TOKEN', 'CIRCLE_OIDC_TOKEN_V2', 'BORINGCACHE_OIDC_TOKEN',
+];
+export function removeWorkloadCredentials() {
+    for (const name of WORKLOAD_CREDENTIAL_ENV) {
+        delete process.env[name];
+    }
+}
+function startupFailure(directory, reason) {
+    const detail = readLogTail(path.join(directory, 'session.log'), 10).join('\n');
+    return new WorkloadSessionStartError(redactEvidenceText(`Unable to start the Machine connection: ${reason}${detail ? `\n${detail}` : ''}`));
 }
 function configureTrustProvider() {
     for (const [name, environment] of [
@@ -65,16 +86,7 @@ function configureTrustProvider() {
 }
 function useBroker(file) {
     process.env[BROKER_FILE_ENV] = file;
-    // The supervisor retains the provider request credential for renewal.
-    // Cache commands launched by this Action receive only the broker handle.
-    for (const name of [
-        'BORINGCACHE_RESTORE_TOKEN', 'BORINGCACHE_STAGE_TOKEN', 'BORINGCACHE_SAVE_TOKEN',
-        'BORINGCACHE_ADMIN_TOKEN', 'BORINGCACHE_API_TOKEN', 'BORINGCACHE_TOKEN',
-        'BORINGCACHE_TOKEN_FILE', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
-        'CIRCLE_OIDC_TOKEN', 'CIRCLE_OIDC_TOKEN_V2', 'BORINGCACHE_OIDC_TOKEN',
-    ]) {
-        delete process.env[name];
-    }
+    removeWorkloadCredentials();
 }
 function rememberBroker(file) {
     saveActionState('ci-broker-file', file);
@@ -123,10 +135,13 @@ export async function startWorkloadIdentity() {
         const ready = path.join(directory, 'ready');
         while (!fs.existsSync(ready)) {
             if (spawnError || child.exitCode !== null || child.signalCode !== null) {
-                throw new WorkloadIdentityError('Unable to start the Machine connection. Approve this repository through Connect CI, grant the job id-token: write, and use CLI v1.20.5 or newer. No static credential was used.');
+                const reason = spawnError?.message || (child.signalCode
+                    ? `CLI stopped by ${child.signalCode}.`
+                    : `CLI exited with code ${child.exitCode}.`);
+                throw startupFailure(directory, reason);
             }
             if (Date.now() >= deadline) {
-                throw new WorkloadIdentityError('Timed out starting the Machine connection. Check the identity provider and BoringCache availability. No static credential was used.');
+                throw startupFailure(directory, 'CLI startup timed out.');
             }
             await delay(POLL_MS);
         }

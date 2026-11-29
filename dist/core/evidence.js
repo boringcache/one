@@ -15,6 +15,14 @@ export function ensureCiRunStartedAt(now = new Date()) {
     core.exportVariable('BORINGCACHE_CI_RUN_STARTED_AT', startedAt);
     return startedAt;
 }
+export function cacheUnavailablePhaseSummary() {
+    return {
+        status: 'cache_unavailable',
+        headline: 'BoringCache access unavailable',
+        detail: 'The Machine connection did not start, so this step restored nothing and its post step saves nothing.',
+        next_step: 'Check the Machine connection, or set fail-on-cache-error: true to fail the job when it cannot start.',
+    };
+}
 export function restorePhaseSummary(options) {
     if (options.cacheHit === undefined) {
         return {
