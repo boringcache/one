@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.50.1] - 2026-12-01
+
+### Changed
+
+- The Action installs BoringCache CLI v1.50.1 by default.
+
+### Fixed
+
+- Update cache and file-matching dependencies while preserving recursive path matching for the Action cache toolkit.
+
 ## [1.50.0] - 2026-11-28
 
 ### Added
@@ -446,7 +456,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.50.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.50.1...HEAD
+[1.50.1]: https://github.com/boringcache/one/compare/v1.50.0...v1.50.1
 [1.50.0]: https://github.com/boringcache/one/compare/v1.48.2...v1.50.0
 [1.48.2]: https://github.com/boringcache/one/compare/v1.48.1...v1.48.2
 [1.48.1]: https://github.com/boringcache/one/compare/v1.48.0...v1.48.1
