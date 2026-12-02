@@ -33,7 +33,7 @@ transfers, and [benchmarks](https://boringcache.com/benchmarks) for measured bui
 times and storage comparisons.
 
 BoringCache also includes a [private container Registry](https://boringcache.com/registry)
-for images you push and pull with Docker or an OCI client. Cache, Artifacts, and
+for images you push with the BoringCache CLI and pull with Docker or any OCI client. Cache, Artifacts, and
 Registry include managed storage; see [plans and allowances](https://boringcache.com/pricing).
 
 ## First run
