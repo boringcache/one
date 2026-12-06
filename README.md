@@ -50,7 +50,7 @@ permissions:
   id-token: write
 
 steps:
-  - uses: boringcache/one@f5471418715ef9fe2aefea9796820cd6336d0fc6 # v1.50.2
+  - uses: boringcache/one@ee4f11a7f1aa1c3901d73f1bcf8297c4befa1467 # v1.51.0
     with:
       trust-policy: auto
       mode: archive
@@ -66,7 +66,7 @@ precedence and does not require a BoringCache token.
 If workload identity is unavailable, configure explicitly scoped credentials:
 
 ```yaml
-- uses: boringcache/one@f5471418715ef9fe2aefea9796820cd6336d0fc6 # v1.50.2
+- uses: boringcache/one@ee4f11a7f1aa1c3901d73f1bcf8297c4befa1467 # v1.51.0
   with:
     trust-policy: auto
     mode: archive
