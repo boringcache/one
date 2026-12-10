@@ -1,31 +1,33 @@
 import * as fs from 'fs';
 import { StringDecoder } from 'string_decoder';
-import { cacheStorageFullSkip } from './evidence';
 import { redactEvidenceText } from './redaction';
 // Failure delivery must survive verbose activity after a warning. Scan the
 // completed log once with bounded lines and retained records; display uses tails.
 export function readProxyFailures(filePath) {
     const result = { warnings: [] };
     const seen = new Set();
+    let latestWarning;
     const maxLineLength = 8192;
     let pending = '';
     const accept = (line) => {
-        const skip = cacheStorageFullSkip(line);
-        if (!/^warning: |^error:\s+/i.test(line)
-            && !/Shutdown: (flush|checkpoint promotion) timeout reached/i.test(line) && !skip) {
+        const level = /^(warning|error):\s+/i.exec(line);
+        if (!level) {
             return;
         }
         const text = redactEvidenceText(line.replace(/\r$/, ''));
-        if (!result.failure && (/^error:\s+/i.test(text)
-            || /Shutdown: (flush|checkpoint promotion) timeout reached/i.test(text))) {
-            result.failure = text;
+        if (level[1].toLowerCase() === 'error') {
+            result.failure ??= text;
         }
-        if (text.startsWith('warning: ') && seen.size < 32 && !seen.has(text)) {
-            seen.add(text);
-            result.warnings.push(text.slice('warning: '.length));
-        }
-        if (!result.storageFullSkip && skip) {
-            result.storageFullSkip = redactEvidenceText(skip);
+        else if (!seen.has(text)) {
+            const warning = text.slice(level[0].length);
+            if (seen.size < 32) {
+                seen.add(text);
+                result.warnings.push(warning);
+            }
+            else {
+                // The final shutdown warning can arrive after a long-running proxy's early warnings.
+                latestWarning = warning;
+            }
         }
     };
     const consume = (text) => {
@@ -69,6 +71,9 @@ export function readProxyFailures(filePath) {
         if (descriptor !== undefined) {
             fs.closeSync(descriptor);
         }
+    }
+    if (latestWarning !== undefined) {
+        result.warnings[result.warnings.length - 1] = latestWarning;
     }
     return result;
 }

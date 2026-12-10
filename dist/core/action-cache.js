@@ -41,7 +41,7 @@ export async function saveImmutableToolCache(paths, key, label) {
             routineInfo(`Saved ${label} to cache (key: ${key})`);
         }
         else {
-            core.debug(`${label} cache was not saved because another job already reserved key ${key}`);
+            core.debug(`${label} tool cache was not saved (key: ${key})`);
         }
     }
     catch (error) {

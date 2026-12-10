@@ -112,11 +112,9 @@ async function requestCliTrustDecision(requested, runCli) {
     catch (error) {
         throw new Error(`Unable to execute the CLI trust resolver: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (unsupportedTrustCommand(exitCode, stderr)) {
-        throw new Error(`The installed BoringCache CLI does not provide \`boringcache ci trust\`. Set cli-version to ${MINIMUM_TRUST_CLI_VERSION} or later.`);
-    }
     if (exitCode !== 0) {
-        throw new Error(`The CLI trust resolver failed with exit code ${exitCode}${stderr.trim() ? `: ${stderr.trim()}` : '.'}`);
+        const guidance = exitCode === 2 ? ` The trust resolver requires CLI ${MINIMUM_TRUST_CLI_VERSION} or later.` : '';
+        throw new Error(`The CLI trust resolver failed with exit code ${exitCode}.${guidance}${stderr.trim() ? `\n${stderr.trim()}` : ''}`);
     }
     if (!stdout.trim()) {
         throw new Error('The CLI trust resolver returned no decision.');
@@ -127,10 +125,6 @@ async function requestCliTrustDecision(requested, runCli) {
     catch (error) {
         throw new Error(`The CLI trust resolver returned an invalid decision: ${error instanceof Error ? error.message : String(error)}`);
     }
-}
-function unsupportedTrustCommand(exitCode, stderr) {
-    return exitCode === 2
-        && /unrecognized subcommand\s+['"`](?:ci|trust)['"`]/i.test(stderr);
 }
 function validateTrustDecision(value, requested, forcedSource) {
     const decision = record(value, 'trust decision');

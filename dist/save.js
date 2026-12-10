@@ -1,11 +1,16 @@
 import { routineInfo } from './core/diagnostics';
 import * as core from '@actions/core';
 import { checkWorkloadIdentity, restoreWorkloadIdentity, stopWorkloadIdentity, WorkloadIdentityError, } from './core/workload-identity';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { hasStageCredential, hasSaveCredential, missingStageTokenMessage, missingSaveTokenMessage, removeActionStateDocument, } from './core';
-import { actionErrorMessage, buildActionTrustState, cacheStorageFullSkip, compilerCacheObservation, ensureBoringCache, ensureXcodePlugin, execBoringCache, getActionState, getInputs, applyTrustEnvPolicy, loadDiagnosticsConfig, readLogTail, normalizeTrustPolicy, parseSavedTrustDecision, resolveCliCapabilityVersion, resolveTrustDecision, runDiagnosticsGroup, saveActionState, postPhaseSummary, prepareCandidateReceiptFile, publishCandidateOutputs, writeActionEvidence, writeActionFailureEvidence, writeCompilerCacheJobSummary, useCandidateReceiptFile, } from './utils';
+import { actionErrorMessage, buildActionTrustState, compilerCacheObservation, ensureBoringCache, ensureXcodePlugin, execBoringCache, getActionState, getInputs, applyTrustEnvPolicy, loadDiagnosticsConfig, readLogTail, normalizeTrustPolicy, parseSavedTrustDecision, resolveCliCapabilityVersion, resolveTrustDecision, runDiagnosticsGroup, saveActionState, postPhaseSummary, prepareCandidateReceiptFile, publishCandidateOutputs, writeActionEvidence, writeActionFailureEvidence, writeCompilerCacheJobSummary, useCandidateReceiptFile, } from './utils';
 import { archiveRunArgs } from './core/plan';
+import { archivePublicationEvidence } from './core/archive-publication';
 import { runModeSave } from './mode-handlers';
+import { readBoundedJsonObject } from './modes/shared';
 function buildCliSetupOptions(cliVersion, cliPlatform) {
     return {
         version: cliVersion,
@@ -49,7 +54,7 @@ function emitProxyLogTail(diagnostics) {
         }
     }
 }
-async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, genericWorkspace, genericEntries, trustState, saveStatus) {
+async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, genericWorkspace, genericEntries, trustState, saveStatus, archivePublication) {
     const diagnostics = loadDiagnosticsConfig(inputs);
     const proxyLogPath = getActionState('proxy-log-path') || getActionState('mode-proxy-log-path');
     const candidateReceiptFile = getActionState('candidate-receipt-file');
@@ -57,7 +62,7 @@ async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, g
     const xcodeEvidencePath = getActionState('mode-xcode-evidence-json');
     const xcodeEvidence = readXcodeEvidence(xcodeEvidencePath);
     const nativeToolEvidence = compilerCacheObservation();
-    const phaseSummary = postPhaseSummary(saveStatus, trustState);
+    const phaseSummary = archivePublication?.summary ?? postPhaseSummary(saveStatus, trustState);
     writeActionEvidence('post', {
         phase_status: 'completed',
         phase_summary: phaseSummary,
@@ -68,13 +73,14 @@ async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, g
         generic_entries: genericEntries || '',
         trust_state: trustState,
         diagnostics_level: diagnostics.level,
-        save_status: saveStatus,
+        save_status: archivePublication?.summary?.status ?? saveStatus,
+        archive_publication: archivePublication?.outcomes,
         proxy_log_path: proxyLogPath || '',
         staged_candidates: stagedCandidates,
         xcode_evidence_path: xcodeEvidencePath || '',
         xcode_evidence: xcodeEvidence || {},
     });
-    await writeCompilerCacheJobSummary(nativeToolEvidence, phaseSummary);
+    await writeCompilerCacheJobSummary(nativeToolEvidence, phaseSummary, !!archivePublication?.summary);
     await runDiagnosticsGroup(diagnostics, 'BoringCache Post-Step Diagnostics', async () => {
         core.info(`resolved-mode: ${resolvedMode || '(none)'}`);
         core.info(`working-directory: ${workingDirectory || process.cwd()}`);
@@ -227,26 +233,27 @@ export async function run() {
         if (inputs.failOnCacheError) {
             args.push('--fail-on-cache-error');
         }
-        let storageFullSkip = '';
-        await execBoringCache(args, {
-            listeners: {
-                errline: (line) => {
-                    storageFullSkip ||= cacheStorageFullSkip(line);
-                },
-            },
-        });
-        if (storageFullSkip) {
-            core.warning(storageFullSkip);
+        const evidenceFile = path.join(os.tmpdir(), `boringcache-one-archive-save-${randomUUID()}.json`);
+        let publication;
+        try {
+            await execBoringCache([...args, '--phase-evidence-json', evidenceFile]);
         }
-        await emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory || process.cwd(), genericWorkspace, genericEntries, trustState, storageFullSkip
-            ? 'skipped_storage_full'
-            : resolvedTrustPolicy === 'stage'
-                ? resolvedMode && resolvedMode !== 'archive'
-                    ? 'mode_post_and_generic_stage'
-                    : 'staged'
-                : resolvedMode && resolvedMode !== 'archive'
-                    ? 'mode_post_and_generic_save'
-                    : 'saved');
+        finally {
+            publication = archivePublicationEvidence(fs.existsSync(evidenceFile) ? readBoundedJsonObject(evidenceFile) : null, resolvedTrustPolicy === 'stage');
+            postFailureContext.archive_publication = publication.outcomes;
+            try {
+                fs.rmSync(evidenceFile, { force: true });
+            }
+            catch (error) {
+                core.debug(`Could not remove archive save evidence: ${actionErrorMessage(error)}`);
+            }
+        }
+        if (publication.outcomes?.storage_quota_exceeded && publication.summary) {
+            core.warning(`${publication.summary.headline}. ${publication.summary.detail}`);
+        }
+        await emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory || process.cwd(), genericWorkspace, genericEntries, trustState, resolvedTrustPolicy === 'stage'
+            ? resolvedMode && resolvedMode !== 'archive' ? 'mode_post_and_generic_stage' : 'staged'
+            : resolvedMode && resolvedMode !== 'archive' ? 'mode_post_and_generic_save' : 'saved', publication);
     }
     catch (error) {
         identityFailed = error instanceof WorkloadIdentityError;

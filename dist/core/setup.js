@@ -1,6 +1,7 @@
 import { routineInfo } from './diagnostics';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
+import * as io from '@actions/io';
 import * as tc from '@actions/tool-cache';
 import * as cache from '@actions/cache';
 import * as crypto from 'crypto';
@@ -285,13 +286,19 @@ async function downloadReleaseAsset(version, assetName) {
             return await tc.downloadTool(url);
         }
         catch (error) {
-            failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+            failures.push({
+                detail: `${url}: ${error instanceof Error ? error.message : String(error)}`,
+                status: error instanceof tc.HTTPError ? error.httpStatusCode : undefined,
+            });
             if (index + 1 < urls.length) {
                 core.warning(`Canonical ${assetName} download failed; using the GitHub mirror for ${version}.`);
             }
         }
     }
-    throw new Error(`Failed to download ${assetName} for ${version}: ${failures.join('; ')}`);
+    if (failures.every(failure => failure.status === 404)) {
+        throw new Error(`Failed to download ${assetName} for ${version}. The release asset was not found.`);
+    }
+    throw new Error(`Failed to download ${assetName} for ${version}: ${failures.map(failure => failure.detail).join('; ')}`);
 }
 /**
  * Compute SHA256 hash of a file
@@ -358,20 +365,7 @@ async function verifyChecksum(filePath, expectedChecksum, assetName) {
 async function downloadAndInstall(version, platform, verify) {
     const resolvedAssetName = platform.assetName;
     routineInfo(`Downloading BoringCache CLI ${version} (${resolvedAssetName})...`);
-    let downloadedPath;
-    try {
-        downloadedPath = await downloadReleaseAsset(version, resolvedAssetName);
-    }
-    catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (msg.includes('404')) {
-            throw new Error(`Failed to download BoringCache CLI ${version} (${platform.assetName}): ` +
-                'release asset not found. The requested cli-version may not be published yet.');
-        }
-        else {
-            throw new Error(`Failed to download BoringCache CLI ${version} (${platform.assetName}): ${msg}`);
-        }
-    }
+    const downloadedPath = await downloadReleaseAsset(version, resolvedAssetName);
     // Verify checksum if enabled
     if (verify) {
         const expectedChecksum = await getExpectedChecksum(version, resolvedAssetName);
@@ -515,21 +509,14 @@ export async function ensureBoringCache(options) {
     routineInfo(`BoringCache CLI ${normalizedVersion} ready`);
     return normalizedVersion;
 }
-/**
- * `@actions/cache` treats caching as optional: it catches every non-validation
- * failure, including service errors and reads denied by policy, logs
- * "Failed to restore: ..." and returns undefined. A caller that only watches
- * for a thrown error cannot tell a genuine miss from a service that is
- * refusing calls, and then saves into that same service. Reading the log line
- * it emits is the only outcome the dependency exposes; if that line ever
- * changes we simply fall back to treating the result as a miss.
- */
-const SUPPRESSED_RESTORE_FAILURE = /::(?:error|warning)::[^\n]*Failed to restore/;
+// The toolkit can return undefined after emitting a diagnostic or after a
+// normal miss. A warning or error record makes that lookup indeterminate.
+const TOOLKIT_RESTORE_DIAGNOSTIC = /^::(?:error|warning)(?: [^\r\n]*?)?::/m;
 async function restoreCacheWithOutcome(paths, key) {
     let serviceFailed = false;
     try {
-        const matchedKey = await withToolCacheOutput(() => cache.restoreCache(paths, key), text => { serviceFailed ||= SUPPRESSED_RESTORE_FAILURE.test(text); });
-        return { matchedKey: matchedKey ?? undefined, serviceFailed };
+        const matchedKey = await withToolCacheOutput(() => cache.restoreCache(paths, key), text => { serviceFailed ||= TOOLKIT_RESTORE_DIAGNOSTIC.test(text); });
+        return { matchedKey: matchedKey ?? undefined, serviceFailed: !matchedKey && serviceFailed };
     }
     catch (error) {
         core.debug(`Cache restore failed: ${error instanceof Error ? error.message : error}`);
@@ -652,14 +639,8 @@ export async function execBoringCache(args, options = {}) {
                 },
             },
         };
-    try {
-        return await exec.exec('boringcache', args, executionOptions);
+    if (isWindows && !await io.which('boringcache')) {
+        return await exec.exec('bash', ['-lc', 'exec "$0" "$@"', 'boringcache', ...args], executionOptions);
     }
-    catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (isWindows && msg.includes('Unable to locate executable file')) {
-            return await exec.exec('bash', ['-lc', 'exec "$0" "$@"', 'boringcache', ...args], executionOptions);
-        }
-        throw error;
-    }
+    return await exec.exec('boringcache', args, executionOptions);
 }

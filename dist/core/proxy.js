@@ -72,15 +72,12 @@ function reportProxyExit(port) {
     if (!port) {
         return;
     }
-    const { failure, warnings, storageFullSkip } = readProxyFailures(proxyLogPath(port));
+    const { failure, warnings } = readProxyFailures(proxyLogPath(port));
     if (failure) {
         throw new Error(`BoringCache proxy shutdown failed: ${failure}`);
     }
     for (const warning of warnings) {
         core.warning(warning);
-    }
-    if (storageFullSkip && !warnings.some(line => line.includes(storageFullSkip))) {
-        core.warning(storageFullSkip);
     }
 }
 function proxyProbeHost(host) {

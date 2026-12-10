@@ -12152,6 +12152,9 @@ class StreamHandler extends AsyncResource {
     this.body = body
     this.onInfo = onInfo || null
     this.throwOnError = throwOnError || false
+    // Set once the factory's writable is tracked: from then on its lifecycle
+    // owns the callback, which must not be invoked from onError.
+    this.responseStarted = false
 
     if (util.isStream(body)) {
       body.on('error', (err) => {
@@ -12230,12 +12233,16 @@ class StreamHandler extends AsyncResource {
         }
 
         this.callback = null
-        this.runInAsyncScope(callback, null, err || null, { opaque, trailers })
+        if (callback) {
+          this.runInAsyncScope(callback, null, err || null, { opaque, trailers })
+        }
 
         if (err) {
           abort()
         }
       })
+
+      this.responseStarted = true
     }
 
     res.on('drain', resume)
@@ -12279,7 +12286,7 @@ class StreamHandler extends AsyncResource {
     if (res) {
       this.res = null
       util.destroy(res, err)
-    } else if (callback) {
+    } else if (callback && !this.responseStarted) {
       this.callback = null
       queueMicrotask(() => {
         this.runInAsyncScope(callback, null, err, { opaque })
@@ -16077,9 +16084,31 @@ class Parser {
   finish () {
     assert(currentParser === null)
     assert(this.ptr != null)
-    assert(!this.paused)
 
     const { llhttp } = this
+
+    // The peer closed the connection. If the body parser was paused by
+    // backpressure we must finish parsing before signalling EOF, otherwise
+    // llhttp_finish() would crash (it used to assert !paused) or report a
+    // half-parsed message. Backpressure is advisory here: onData keeps buffering
+    // delivered bytes into the response stream, so resume across pauses and
+    // drain whatever is still buffered on the socket. A Content-Length/chunked
+    // body reaches on_message_complete during execute(); an EOF-delimited body
+    // stays paused (its length is unknown) and is completed by llhttp_finish().
+    if (this.paused) {
+      let data
+      do {
+        llhttp.llhttp_resume(this.ptr)
+        this.paused = false
+        data = this.socket.read() || EMPTY_BUF
+        this.execute(data)
+      } while (this.paused && data.length > 0)
+
+      if (this.paused) {
+        llhttp.llhttp_resume(this.ptr)
+        this.paused = false
+      }
+    }
 
     let ret
 
@@ -19046,18 +19075,36 @@ class EnvHttpProxyAgent extends DispatcherBase {
 
     const { httpProxy, httpsProxy, noProxy, ...agentOpts } = opts
 
-    this[kNoProxyAgent] = new Agent(agentOpts)
+    // The environment picks the route (direct, NO_PROXY or proxied), so the
+    // TLS options for the target must apply on every route, merged the same
+    // way: field by field, `connect` over `requestTls` over `tls`. The direct
+    // Agent reads them from `connect` and `tls`, a ProxyAgent from
+    // `requestTls`. A `connect` function is a custom connector: it is used
+    // as-is on direct routes and cannot be applied to the target of a proxy.
+    const { connect, tls, requestTls } = agentOpts
+    const connectOpts = typeof connect === 'function' ? undefined : connect
+    const tlsOpts = typeof tls === 'object' ? tls : undefined
+
+    this[kNoProxyAgent] = new Agent(
+      requestTls && typeof connect !== 'function'
+        ? { ...agentOpts, connect: { ...requestTls, ...connect } }
+        : agentOpts
+    )
+
+    const proxyOpts = connectOpts || tlsOpts
+      ? { ...agentOpts, requestTls: { ...tlsOpts, ...requestTls, ...connectOpts } }
+      : agentOpts
 
     const HTTP_PROXY = httpProxy ?? process.env.http_proxy ?? process.env.HTTP_PROXY
     if (HTTP_PROXY) {
-      this[kHttpProxyAgent] = new ProxyAgent({ ...agentOpts, uri: HTTP_PROXY })
+      this[kHttpProxyAgent] = new ProxyAgent({ ...proxyOpts, uri: HTTP_PROXY })
     } else {
       this[kHttpProxyAgent] = this[kNoProxyAgent]
     }
 
     const HTTPS_PROXY = httpsProxy ?? process.env.https_proxy ?? process.env.HTTPS_PROXY
     if (HTTPS_PROXY) {
-      this[kHttpsProxyAgent] = new ProxyAgent({ ...agentOpts, uri: HTTPS_PROXY })
+      this[kHttpsProxyAgent] = new ProxyAgent({ ...proxyOpts, uri: HTTPS_PROXY })
     } else {
       this[kHttpsProxyAgent] = this[kHttpProxyAgent]
     }
@@ -19781,7 +19828,10 @@ class ProxyAgent extends DispatcherBase {
       : []
     this[kRequestTls] = opts.requestTls
     this[kProxyTls] = opts.proxyTls
-    this[kProxyHeaders] = opts.headers || {}
+    // Copy the caller's headers: proxy-authorization is added below, and it
+    // must not leak into an object the caller shares with other agents (such
+    // as the HTTP and HTTPS proxies of an EnvHttpProxyAgent) or requests.
+    this[kProxyHeaders] = { ...opts.headers }
     this[kTunnelProxy] = proxyTunnel
 
     if (opts.auth && opts.token) {
@@ -19998,6 +20048,9 @@ const globalDispatcher = Symbol.for('undici.globalDispatcher.1')
 const { InvalidArgumentError } = __nccwpck_require__(8707)
 const Agent = __nccwpck_require__(7405)
 
+// Fallback storage for when globalThis is not extensible (e.g. frozen)
+let fallbackDispatcher
+
 if (getGlobalDispatcher() === undefined) {
   setGlobalDispatcher(new Agent())
 }
@@ -20006,16 +20059,27 @@ function setGlobalDispatcher (agent) {
   if (!agent || typeof agent.dispatch !== 'function') {
     throw new InvalidArgumentError('Argument agent must implement Agent')
   }
-  Object.defineProperty(globalThis, globalDispatcher, {
-    value: agent,
-    writable: true,
-    enumerable: false,
-    configurable: false
-  })
+
+  try {
+    Object.defineProperty(globalThis, globalDispatcher, {
+      value: agent,
+      writable: true,
+      enumerable: false,
+      configurable: false
+    })
+  } catch (err) {
+    // globalThis is not extensible (e.g. Object.freeze(globalThis))
+    // Use fallback storage instead
+    if (err instanceof TypeError) {
+      fallbackDispatcher = agent
+      return
+    }
+    throw err
+  }
 }
 
 function getGlobalDispatcher () {
-  return globalThis[globalDispatcher]
+  return globalThis[globalDispatcher] ?? fallbackDispatcher
 }
 
 module.exports = {
@@ -20200,8 +20264,17 @@ class RedirectHandler {
     // Remove headers referring to the original URL.
     // By default it is Host only, unless it's a 303 (see below), which removes also all Content-* headers.
     // https://tools.ietf.org/html/rfc7231#section-6.4
-    this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, this.opts.origin !== origin)
+    // this.opts.origin may be a URL object or a non-canonical string, while
+    // origin is always URL.origin, so compare normalized origins.
+    const crossOrigin = !this.opts.origin || new URL(this.opts.origin).origin !== origin
+    this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, crossOrigin)
     this.opts.path = path
+    if (crossOrigin && this.opts.servername != null) {
+      // A TLS servername chosen for the original host must not be used to
+      // verify the certificate of another origin. Let the next request derive
+      // it from the new host instead.
+      this.opts.servername = null
+    }
     this.opts.origin = origin
     this.opts.maxRedirections = 0
     this.opts.query = null
@@ -36839,7 +36912,7 @@ const {
   kReceivedClose,
   kResponse
 } = __nccwpck_require__(1216)
-const { fireEvent, failWebsocketConnection, isClosing, isClosed, isEstablished, parseExtensions } = __nccwpck_require__(8625)
+const { fireEvent, failWebsocketConnection, isConnecting, isClosing, isClosed, isEstablished, parseExtensions } = __nccwpck_require__(8625)
 const { channels } = __nccwpck_require__(2414)
 const { CloseEvent } = __nccwpck_require__(5188)
 const { makeRequest } = __nccwpck_require__(9967)
@@ -36938,7 +37011,10 @@ function establishWebSocketConnection (url, protocols, client, ws, onEstablish, 
       // 1. If response is a network error or its status is not 101,
       //    fail the WebSocket connection.
       if (response.type === 'error' || response.status !== 101) {
-        failWebsocketConnection(ws, 'Received network error or non-101 status code.')
+        // close() aborts the fetch after it has already failed the connection.
+        if (isConnecting(ws)) {
+          failWebsocketConnection(ws, 'Received network error or non-101 status code.')
+        }
         return
       }
 
@@ -38507,7 +38583,7 @@ module.exports = {
 
 const { kReadyState, kController, kResponse, kBinaryType, kWebSocketURL } = __nccwpck_require__(1216)
 const { states, opcodes } = __nccwpck_require__(736)
-const { ErrorEvent, createFastMessageEvent } = __nccwpck_require__(5188)
+const { ErrorEvent, CloseEvent, createFastMessageEvent } = __nccwpck_require__(5188)
 const { isUtf8 } = __nccwpck_require__(4573)
 const { collectASequenceOfCodePointsFast, removeHTTPWhitespace } = __nccwpck_require__(1900)
 
@@ -38707,11 +38783,26 @@ function failWebsocketConnection (ws, reason) {
     response.socket.destroy()
   }
 
+  // A connection that was never established has no socket close listener,
+  // so the connection is closed here instead of in onSocketClose.
+  const wasConnecting = isConnecting(ws)
+
+  if (wasConnecting) {
+    ws[kReadyState] = states.CLOSED
+  }
+
   if (reason) {
     // TODO: process.nextTick
     fireEvent('error', ws, (type, init) => new ErrorEvent(type, init), {
       error: new Error(reason),
       message: reason
+    })
+  }
+
+  if (wasConnecting) {
+    fireEvent('close', ws, (type, init) => new CloseEvent(type, init), {
+      wasClean: false,
+      code: 1006
     })
   }
 }
@@ -44445,11 +44536,13 @@ const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\0';
 const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\0';
 const escComma = '\0COMMA' + Math.random().toFixed(16) + '\0';
 const escPeriod = '\0PERIOD' + Math.random().toFixed(16) + '\0';
+const escRewrittenClose = '\0RCLOS' + Math.random().toFixed(16) + '\0';
 const escSlashPattern = new RegExp(escSlash, 'g');
 const escOpenPattern = new RegExp(escOpen, 'g');
 const escClosePattern = new RegExp(escClose, 'g');
 const escCommaPattern = new RegExp(escComma, 'g');
 const escPeriodPattern = new RegExp(escPeriod, 'g');
+const escRewrittenClosePattern = new RegExp(escRewrittenClose, 'g');
 const slashPattern = /\\\\/g;
 const openPattern = /\\{/g;
 const closePattern = /\\}/g;
@@ -44506,6 +44599,9 @@ function numeric(str) {
     return !isNaN(str) ? parseInt(str, 10) : str.charCodeAt(0);
 }
 function escapeBraces(str) {
+    if (str.indexOf('\\') === -1) {
+        return str;
+    }
     return str
         .replace(slashPattern, escSlash)
         .replace(openPattern, escOpen)
@@ -44514,10 +44610,14 @@ function escapeBraces(str) {
         .replace(periodPattern, escPeriod);
 }
 function unescapeBraces(str) {
+    if (str.indexOf('\0') === -1) {
+        return str;
+    }
     return str
         .replace(escSlashPattern, '\\')
         .replace(escOpenPattern, '{')
         .replace(escClosePattern, '}')
+        .replace(escRewrittenClosePattern, '}')
         .replace(escCommaPattern, ',')
         .replace(escPeriodPattern, '.');
 }
@@ -44607,6 +44707,68 @@ function commaSetFollows(str, budget) {
     }
     return false;
 }
+// Whether `body` contains a top-level `..` not directly before `}` (including
+// a `}` escaped by the `{a},b}` rewrite). In bash's `brace_gobbler`, such a
+// group already closes at its own `}` instead of scanning on for `,` or a
+// later `}`.
+function hasTopLevelSeq(body) {
+    if (body.indexOf('..') === -1) {
+        return false;
+    }
+    let depth = 0;
+    for (let i = 0; i < body.length; i++) {
+        const c = body.charCodeAt(i);
+        if (c === 0x7b) {
+            depth++;
+        }
+        else if (c === 0x7d) {
+            depth--;
+        }
+        else if (depth === 0 &&
+            c === 0x2e &&
+            body.charCodeAt(i + 1) === 0x2e &&
+            i + 2 < body.length &&
+            !body.startsWith(escRewrittenClose, i + 2)) {
+            return true;
+        }
+    }
+    return false;
+}
+// Bash closes a group at a later `}` when a top-level `,` or `..` (not
+// directly before `}`) comes first (`{a}..{1..2}}`). Returns the index of that
+// `}`, or -1 if none is found. Charged for the prefix scanned; overdrawing
+// leaves `budget.remaining` negative so the caller keeps the rest literal.
+function runsPast(str, budget) {
+    const limit = Math.min(str.length, budget.remaining + 1);
+    let depth = 0;
+    let separated = false;
+    for (let i = 0; i < limit; i++) {
+        const c = str.charCodeAt(i);
+        if (c === 0x7b) {
+            depth++;
+        }
+        else if (c === 0x7d) {
+            if (depth > 0) {
+                depth--;
+            }
+            else if (separated) {
+                budget.remaining -= i + 1;
+                return i;
+            }
+        }
+        else if (depth === 0) {
+            if (c === 0x2c ||
+                (c === 0x2e &&
+                    str.charCodeAt(i + 1) === 0x2e &&
+                    str.charCodeAt(i + 2) !== 0x7d &&
+                    !str.startsWith(escRewrittenClose, i + 2))) {
+                separated = true;
+            }
+        }
+    }
+    budget.remaining -= str.length;
+    return -1;
+}
 /**
  * Basically just str.split(","), but handling cases
  * where we have nested braced sections, which should be
@@ -44676,7 +44838,17 @@ function expand(str, options = {}) {
     if (str.slice(0, 2) === '{}') {
         str = '\\{\\}' + str.slice(2);
     }
-    return expand_(escapeBraces(str), max, maxLength, maxDepth, 0, maxRewrites, { remaining: maxSteps }, true).map(unescapeBraces);
+    const escaped = escapeBraces(str);
+    const budget = { remaining: maxSteps, rewrote: false };
+    const out = expand_(escaped, max, maxLength, maxDepth, 0, maxRewrites, budget, true);
+    // A sentinel can only come from escaping or from the `{a},b}` rewrite (input
+    // cannot hold one, since each has a random part), and every result is built
+    // from the escaped string, braces, commas and sequence values, so with
+    // neither there is nothing to unescape.
+    if (escaped === str && !budget.rewrote) {
+        return out;
+    }
+    return out.map(unescapeBraces);
 }
 function embrace(str) {
     return '{' + str + '}';
@@ -44750,7 +44922,8 @@ function expandSequence(body, isAlphaSequence, max, maxLength, budget) {
         incr *= -1;
         test = gte;
     }
-    const pad = n.some(isPadded);
+    // Like Bash, only the endpoints set the width: `{1..10..02}` is `1 3 5 7 9`.
+    const pad = isPadded(n[0]) || isPadded(n[1]);
     // A padded value is built a character at a time to `width`, which the input
     // sets, so it costs one step per character: 64KB of
     // `('{' + '0'.repeat(100) + '..99999}').repeat(n)` took 7 seconds charged
@@ -44821,25 +44994,33 @@ function expand_(str, max, maxLength, maxDepth, depth, maxRewrites, budget, isTo
     let firstGroup = true;
     // `str` with its unmatched `{` masked, once a scan has run into them
     let masked = str;
+    // Each suffix check stays false for every later tail once it fails once.
+    let noCommaSet = false;
+    let noRunsPast = false;
+    // Literal text joined onto the next prefix, as in `{a}{1..3}`.
+    let pending = '';
     for (;;) {
         const m = balancedWithBudget(str, masked, budget);
         // No brace set left, or no step budget left to look for one: the rest of
         // the string is literal.
         if (!m) {
-            return combine(acc, str, [''], max, maxLength, dropEmpties, budget);
+            const tail = pending + str;
+            return combine(acc, tail, [''], max, maxLength, dropEmpties, budget);
         }
         if (m.unmatched) {
             masked = maskUnmatchedOpens(masked, budget);
         }
         // no need to expand pre, since it is guaranteed to be free of brace-sets
-        const pre = m.pre;
+        const pre = pending + m.pre;
         // This set and the rest of the string, literal: for a set that cannot
         // expand, and for one the step budget runs out on. Once it is overdrawn,
         // every set still being expanded, at every level, stays literal like this -
         // otherwise each level above would go on combining, and wrapping and
         // expanding again, results the budget was too small for.
         const literal = () => combine(acc, pre + '{' + m.body + '}' + m.post, [''], max, maxLength, dropEmpties, budget);
-        if (/\$$/.test(pre)) {
+        // Test `m.pre`, not `pre`: `pre` carries every literal group so far.
+        if (/\$$/.test(m.pre)) {
+            pending = '';
             acc = combine(acc, pre + '{' + m.body + '}', [''], max, maxLength, dropEmpties && !m.post.length, budget);
             firstGroup = false;
             if (!m.post.length)
@@ -44853,21 +45034,53 @@ function expand_(str, max, maxLength, maxDepth, depth, maxRewrites, budget, isTo
         const isSequence = isNumericSequence || isAlphaSequence;
         const isOptions = m.body.indexOf(',') >= 0;
         if (!isSequence && !isOptions) {
-            // {a},b}
-            if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
-                rewrites++;
-                str = m.pre + '{' + m.body + escClose + m.post;
-                // Taking a `}` away never gives an unmatched `{` a partner, so what
-                // is masked stays unmatched. The `{` it closed can be left without
-                // one, and the next scan masks it.
-                masked =
-                    masked.slice(0, m.end) + escClose + masked.slice(m.end + 1);
-                isTop = true;
-                continue;
+            // {a},b}, and a group bash would close later than this `}`. A body that
+            // already has a top-level `..` (not directly before `}`) closes at its
+            // own `}` in bash, so it skips both checks.
+            if (m.post.length && !hasTopLevelSeq(m.body)) {
+                if (!noCommaSet && rewrites < maxRewrites) {
+                    if (commaSetFollows(m.post, budget)) {
+                        rewrites++;
+                        budget.rewrote = true;
+                        str = m.pre + '{' + m.body + escRewrittenClose + m.post;
+                        // Taking a `}` away never gives an unmatched `{` a partner, so what
+                        // is masked stays unmatched. The `{` it closed can be left without
+                        // one, and the next scan masks it.
+                        masked =
+                            masked.slice(0, m.end) +
+                                escRewrittenClose +
+                                masked.slice(m.end + 1);
+                        isTop = true;
+                        continue;
+                    }
+                    if (budget.remaining < 0) {
+                        return literal();
+                    }
+                    noCommaSet = true;
+                }
+                if (!noRunsPast) {
+                    const past = runsPast(m.post, budget);
+                    if (budget.remaining < 0) {
+                        return literal();
+                    }
+                    if (past >= 0) {
+                        firstGroup = false;
+                        pending = pre + '{' + m.body + '}' + m.post.slice(0, past + 1);
+                        str = m.post.slice(past + 1);
+                        masked = masked.slice(m.end + 1 + past + 1);
+                        continue;
+                    }
+                    noRunsPast = true;
+                }
             }
-            // Nothing here expands, so the whole remaining string is literal.
-            return literal();
+            // Nothing in this group expands, but the groups after it still can.
+            firstGroup = false;
+            pending = pre + '{' + m.body + '}';
+            str = m.post;
+            masked = masked.slice(m.end + 1);
+            continue;
         }
+        pending = '';
         if (firstGroup) {
             dropEmpties = isTop && !isSequence;
             firstGroup = false;
@@ -102246,7 +102459,7 @@ async function saveImmutableToolCache(paths, key, label) {
             diagnostics_routineInfo(`Saved ${label} to cache (key: ${key})`);
         }
         else {
-            core_debug(`${label} cache was not saved because another job already reserved key ${key}`);
+            core_debug(`${label} tool cache was not saved (key: ${key})`);
         }
     }
     catch (error) {
@@ -102255,6 +102468,7 @@ async function saveImmutableToolCache(paths, key, label) {
 }
 
 ;// CONCATENATED MODULE: ./dist/core/setup.js
+
 
 
 
@@ -102542,13 +102756,19 @@ async function downloadReleaseAsset(version, assetName) {
             return await downloadTool(url);
         }
         catch (error) {
-            failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+            failures.push({
+                detail: `${url}: ${error instanceof Error ? error.message : String(error)}`,
+                status: error instanceof HTTPError ? error.httpStatusCode : undefined,
+            });
             if (index + 1 < urls.length) {
                 core_warning(`Canonical ${assetName} download failed; using the GitHub mirror for ${version}.`);
             }
         }
     }
-    throw new Error(`Failed to download ${assetName} for ${version}: ${failures.join('; ')}`);
+    if (failures.every(failure => failure.status === 404)) {
+        throw new Error(`Failed to download ${assetName} for ${version}. The release asset was not found.`);
+    }
+    throw new Error(`Failed to download ${assetName} for ${version}: ${failures.map(failure => failure.detail).join('; ')}`);
 }
 /**
  * Compute SHA256 hash of a file
@@ -102615,20 +102835,7 @@ async function verifyChecksum(filePath, expectedChecksum, assetName) {
 async function downloadAndInstall(version, platform, verify) {
     const resolvedAssetName = platform.assetName;
     diagnostics_routineInfo(`Downloading BoringCache CLI ${version} (${resolvedAssetName})...`);
-    let downloadedPath;
-    try {
-        downloadedPath = await downloadReleaseAsset(version, resolvedAssetName);
-    }
-    catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (msg.includes('404')) {
-            throw new Error(`Failed to download BoringCache CLI ${version} (${platform.assetName}): ` +
-                'release asset not found. The requested cli-version may not be published yet.');
-        }
-        else {
-            throw new Error(`Failed to download BoringCache CLI ${version} (${platform.assetName}): ${msg}`);
-        }
-    }
+    const downloadedPath = await downloadReleaseAsset(version, resolvedAssetName);
     // Verify checksum if enabled
     if (verify) {
         const expectedChecksum = await getExpectedChecksum(version, resolvedAssetName);
@@ -102772,21 +102979,14 @@ async function ensureBoringCache(options) {
     diagnostics_routineInfo(`BoringCache CLI ${normalizedVersion} ready`);
     return normalizedVersion;
 }
-/**
- * `@actions/cache` treats caching as optional: it catches every non-validation
- * failure, including service errors and reads denied by policy, logs
- * "Failed to restore: ..." and returns undefined. A caller that only watches
- * for a thrown error cannot tell a genuine miss from a service that is
- * refusing calls, and then saves into that same service. Reading the log line
- * it emits is the only outcome the dependency exposes; if that line ever
- * changes we simply fall back to treating the result as a miss.
- */
-const SUPPRESSED_RESTORE_FAILURE = /::(?:error|warning)::[^\n]*Failed to restore/;
+// The toolkit can return undefined after emitting a diagnostic or after a
+// normal miss. A warning or error record makes that lookup indeterminate.
+const TOOLKIT_RESTORE_DIAGNOSTIC = /^::(?:error|warning)(?: [^\r\n]*?)?::/m;
 async function restoreCacheWithOutcome(paths, key) {
     let serviceFailed = false;
     try {
-        const matchedKey = await withToolCacheOutput(() => restoreCache(paths, key), text => { serviceFailed ||= SUPPRESSED_RESTORE_FAILURE.test(text); });
-        return { matchedKey: matchedKey ?? undefined, serviceFailed };
+        const matchedKey = await withToolCacheOutput(() => restoreCache(paths, key), text => { serviceFailed ||= TOOLKIT_RESTORE_DIAGNOSTIC.test(text); });
+        return { matchedKey: matchedKey ?? undefined, serviceFailed: !matchedKey && serviceFailed };
     }
     catch (error) {
         core_debug(`Cache restore failed: ${error instanceof Error ? error.message : error}`);
@@ -102909,16 +103109,10 @@ async function setup_execBoringCache(args, options = {}) {
                 },
             },
         };
-    try {
-        return await exec_exec('boringcache', args, executionOptions);
+    if (isWindows && !await which('boringcache')) {
+        return await exec_exec('bash', ['-lc', 'exec "$0" "$@"', 'boringcache', ...args], executionOptions);
     }
-    catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (isWindows && msg.includes('Unable to locate executable file')) {
-            return await exec_exec('bash', ['-lc', 'exec "$0" "$@"', 'boringcache', ...args], executionOptions);
-        }
-        throw error;
-    }
+    return await exec_exec('boringcache', args, executionOptions);
 }
 
 ;// CONCATENATED MODULE: ./dist/core/workload-identity.js
@@ -103190,311 +103384,7 @@ function missingStageTokenMessage() {
 
 // EXTERNAL MODULE: external "net"
 var external_net_ = __nccwpck_require__(9278);
-;// CONCATENATED MODULE: ./dist/core/evidence.js
-
-
-
-
-
-
-
-let processEvidenceId;
-function ensureCiRunStartedAt(now = new Date()) {
-    const existing = (process.env.BORINGCACHE_CI_RUN_STARTED_AT || '').trim();
-    if (existing)
-        return existing;
-    const startedAt = now.toISOString();
-    process.env.BORINGCACHE_CI_RUN_STARTED_AT = startedAt;
-    core.exportVariable('BORINGCACHE_CI_RUN_STARTED_AT', startedAt);
-    return startedAt;
-}
-function cacheUnavailablePhaseSummary() {
-    return {
-        status: 'cache_unavailable',
-        headline: 'BoringCache access unavailable',
-        detail: 'The Machine connection did not start, so this step restored nothing and its post step saves nothing.',
-        next_step: 'Check the Machine connection, or set fail-on-cache-error: true to fail the job when it cannot start.',
-    };
-}
-function restorePhaseSummary(options) {
-    if (options.cacheHit === undefined) {
-        return {
-            status: 'cache_result_not_evaluated',
-            headline: 'Cache setup completed',
-            detail: 'This setup step prepared BoringCache but did not measure reuse by the wrapped build.',
-            next_step: 'Use the build cache imports, cached steps, and transfer evidence to judge reuse.',
-        };
-    }
-    if (options.cacheHit) {
-        const hitDetail = 'BoringCache restored at least one requested cache for this step.';
-        if (options.saveCapable) {
-            return {
-                status: 'cache_hit',
-                headline: 'Cache restored',
-                detail: hitDetail,
-                next_step: 'Continue the workflow; the post step can refresh save-expected tags.',
-            };
-        }
-        return {
-            status: 'cache_hit_restore_only',
-            headline: 'Cache restored',
-            detail: `${hitDetail} This run is restore-only: ${options.trustState.detail}`,
-            next_step: options.trustState.next_step,
-        };
-    }
-    if (options.saveCapable) {
-        return {
-            status: 'cache_miss_will_save',
-            headline: 'No cache restored',
-            detail: 'BoringCache did not restore a matching cache; this workflow can save one in the post step.',
-            next_step: 'Let the post step finish, then inspect the post phase if the next run stays cold.',
-        };
-    }
-    return {
-        status: 'cache_miss_restore_only',
-        headline: 'No cache restored',
-        detail: `BoringCache did not restore a matching cache, and this run is restore-only: ${options.trustState.detail}`,
-        next_step: options.trustState.next_step,
-    };
-}
-function cacheStorageFullSkip(output) {
-    return output.match(/Skipped cache save for [^\n]*/)?.[0].trim() || '';
-}
-function postPhaseSummary(saveStatus, trustState) {
-    switch (saveStatus) {
-        case 'skipped_storage_full':
-            return {
-                status: 'skipped_storage_full',
-                headline: 'Cache save skipped: storage full',
-                detail: 'The cache storage allowance has no room for this save, so BoringCache published no new cache version. Existing caches stay available, and the build result is unchanged.',
-                next_step: 'Delete cache you no longer need, shorten retention, or increase the allowance. Saving resumes automatically.',
-            };
-        case 'staged':
-            return {
-                status: 'staged',
-                headline: 'Cache candidate staged',
-                detail: 'BoringCache staged immutable archive entries without moving published tags.',
-                next_step: 'Select the exact candidate in a trusted solve or promote the exact archive snapshot.',
-            };
-        case 'mode_post_and_generic_stage':
-            return {
-                status: 'staged',
-                headline: 'Cache candidates staged',
-                detail: 'BoringCache completed mode-specific candidate publication and staged immutable archive entries without moving published tags.',
-                next_step: 'Select exact candidates in a trusted solve or promote an exact archive snapshot.',
-            };
-        case 'mode_post_staged':
-            return {
-                status: 'staged',
-                headline: 'Cache candidate staged',
-                detail: 'BoringCache completed mode-specific immutable candidate publication without moving the published tag.',
-                next_step: 'Select the exact candidate in a trusted Docker or BuildKit solve.',
-            };
-        case 'saved':
-            return {
-                status: 'saved',
-                headline: 'Cache saved',
-                detail: 'BoringCache saved archive entries for future runs.',
-                next_step: 'The next matching run can restore these entries.',
-            };
-        case 'mode_post_and_generic_save':
-            return {
-                status: 'saved',
-                headline: 'Cache saved',
-                detail: 'BoringCache completed mode-specific post work and saved archive entries for future runs.',
-                next_step: 'The next matching run can restore these caches.',
-            };
-        case 'no_generic_save':
-            return {
-                status: 'no_generic_save',
-                headline: 'No archive save needed',
-                detail: 'The post step had no archive entries to save.',
-                next_step: 'No action is needed unless archive entries were expected.',
-            };
-        case 'mode_post_no_generic_save':
-            return {
-                status: 'mode_post_no_generic_save',
-                headline: 'Mode post step completed',
-                detail: 'BoringCache completed mode-specific post work; there were no archive entries to save.',
-                next_step: 'No action is needed unless archive entries were expected.',
-            };
-        case 'restore_only':
-        case 'mode_post_restore_only':
-            return {
-                status: 'restore_only',
-                headline: 'Restore-only run completed',
-                detail: `BoringCache did not publish cache changes: ${trustState.detail}`,
-                next_step: trustState.next_step,
-            };
-        case 'save_never':
-        case 'mode_post_save_never':
-            return {
-                status: 'save_never',
-                headline: 'Publication disabled',
-                detail: 'BoringCache published nothing because save is never; the post step only released this job\'s cache resources.',
-                next_step: 'Set save to on-success or always when this workflow should publish caches.',
-            };
-        case 'skipped_missing_token':
-        case 'mode_post_missing_token':
-            return {
-                status: 'skipped_missing_token',
-                headline: 'Publication skipped: missing token capability',
-                detail: `BoringCache could not apply trust-policy ${trustState.requested_policy}: ${trustState.detail}`,
-                next_step: trustState.next_step,
-            };
-        default:
-            return {
-                status: saveStatus || 'completed',
-                headline: 'Post step completed',
-                detail: `BoringCache post step completed with status ${saveStatus || 'completed'} and trust state ${trustState.status}.`,
-                next_step: 'Inspect mode-specific evidence if cache behavior is still unclear.',
-            };
-    }
-}
-function failurePhaseSummary(phase, error) {
-    const phaseName = phase === 'post' ? 'Post step' : 'Restore';
-    return {
-        status: 'failed',
-        headline: `${phaseName} failed`,
-        detail: actionErrorMessage(error),
-        next_step: 'Open the action logs and fix the reported error; the evidence file keeps the redacted failure context.',
-    };
-}
-function actionEvidenceProductRefs(cliVersion) {
-    const productRefs = {
-        schema_version: 1,
-        cli_version: cliVersion.trim(),
-    };
-    const actionRepository = (process.env.GITHUB_ACTION_REPOSITORY || '').trim();
-    const actionRef = (process.env.GITHUB_ACTION_REF || '').trim();
-    if (actionRef) {
-        const actionSha = /^[0-9a-f]{40}$/i.test(actionRef) ? actionRef.toLowerCase() : undefined;
-        const recordedActionRef = actionSha || actionRef;
-        productRefs.action_ref = actionRepository ? `${actionRepository}@${recordedActionRef}` : recordedActionRef;
-        if (actionSha) {
-            productRefs.action_sha = actionSha;
-        }
-    }
-    return productRefs;
-}
-function writeActionEvidence(phase, payload, productRefs) {
-    const evidencePath = actionEvidencePath();
-    const current = readActionEvidence(evidencePath);
-    const now = new Date().toISOString();
-    const evidence = {
-        schema_version: 'boringcache_one_evidence.v1',
-        generated_at: current.generated_at || now,
-        updated_at: now,
-        product_refs: productRefs || current.product_refs,
-        phases: sanitizeEvidencePhases({
-            ...current.phases,
-            [phase]: payload,
-        }),
-    };
-    try {
-        external_fs_namespaceObject.writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
-        setOutput('evidence-path', evidencePath);
-        lifecycle_state_saveActionState('evidence-id', currentEvidenceId());
-        return evidencePath;
-    }
-    catch (error) {
-        core_warning(`Could not write BoringCache evidence file at ${evidencePath}: ${errorMessage(error)}`);
-        return '';
-    }
-}
-function writeActionFailureEvidence(phase, error, context = {}) {
-    return writeActionEvidence(phase, {
-        ...context,
-        phase_status: 'failed',
-        phase_summary: failurePhaseSummary(phase, error),
-        error: evidenceError(error),
-    });
-}
-function actionErrorMessage(error) {
-    return redaction_redactEvidenceText(errorMessage(error)).slice(0, 2000);
-}
-// Each Action invocation owns one opaque evidence id. GitHub runs the main and
-// post entrypoints in separate processes, so only the id crosses that boundary.
-// Hashing it into a basename keeps state and environment values out of filesystem
-// path expressions while still letting post reopen the main process's envelope.
-function currentEvidenceId() {
-    const savedEvidenceId = (getActionState('evidence-id') || '').trim();
-    if (savedEvidenceId) {
-        return savedEvidenceId;
-    }
-    if (processEvidenceId) {
-        return processEvidenceId;
-    }
-    processEvidenceId = external_crypto_namespaceObject.randomUUID();
-    return processEvidenceId;
-}
-function actionEvidencePath() {
-    const digest = external_crypto_namespaceObject.createHash('sha256').update(currentEvidenceId()).digest('hex');
-    const basename = external_path_namespaceObject.basename(`boringcache-one-evidence-${digest}.json`);
-    return external_path_namespaceObject.join(external_os_.tmpdir(), basename);
-}
-function readActionEvidence(filePath) {
-    try {
-        const parsed = JSON.parse(external_fs_namespaceObject.readFileSync(filePath, 'utf8'));
-        if (isActionEvidence(parsed)) {
-            return parsed;
-        }
-    }
-    catch {
-        // A missing or malformed local evidence file should not fail cache setup.
-    }
-    return {
-        schema_version: 'boringcache_one_evidence.v1',
-        phases: {},
-    };
-}
-function isActionEvidence(value) {
-    if (!value || typeof value !== 'object') {
-        return false;
-    }
-    const candidate = value;
-    return candidate.schema_version === 'boringcache_one_evidence.v1'
-        && !!candidate.phases
-        && typeof candidate.phases === 'object'
-        && !Array.isArray(candidate.phases);
-}
-function errorMessage(error) {
-    return error instanceof Error ? error.message : String(error);
-}
-function evidenceError(error) {
-    const errorType = error instanceof Error && error.name ? error.name : typeof error;
-    return {
-        type: errorType,
-        message: actionErrorMessage(error),
-    };
-}
-function sanitizeEvidencePhases(phases) {
-    return Object.fromEntries(Object.entries(phases).map(([phase, payload]) => [
-        phase,
-        sanitizeEvidenceRecord(payload),
-    ]));
-}
-function sanitizeEvidenceRecord(record) {
-    return sanitizeEvidenceValue(record);
-}
-function sanitizeEvidenceValue(value) {
-    if (typeof value === 'string') {
-        return redaction_redactEvidenceText(value);
-    }
-    if (Array.isArray(value)) {
-        return value.map((item) => sanitizeEvidenceValue(item));
-    }
-    if (value && typeof value === 'object') {
-        return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-            key,
-            sanitizeEvidenceValue(item),
-        ]));
-    }
-    return value;
-}
-
 ;// CONCATENATED MODULE: ./dist/core/proxy-log.js
-
 
 
 
@@ -103503,25 +103393,28 @@ function sanitizeEvidenceValue(value) {
 function readProxyFailures(filePath) {
     const result = { warnings: [] };
     const seen = new Set();
+    let latestWarning;
     const maxLineLength = 8192;
     let pending = '';
     const accept = (line) => {
-        const skip = cacheStorageFullSkip(line);
-        if (!/^warning: |^error:\s+/i.test(line)
-            && !/Shutdown: (flush|checkpoint promotion) timeout reached/i.test(line) && !skip) {
+        const level = /^(warning|error):\s+/i.exec(line);
+        if (!level) {
             return;
         }
         const text = redaction_redactEvidenceText(line.replace(/\r$/, ''));
-        if (!result.failure && (/^error:\s+/i.test(text)
-            || /Shutdown: (flush|checkpoint promotion) timeout reached/i.test(text))) {
-            result.failure = text;
+        if (level[1].toLowerCase() === 'error') {
+            result.failure ??= text;
         }
-        if (text.startsWith('warning: ') && seen.size < 32 && !seen.has(text)) {
-            seen.add(text);
-            result.warnings.push(text.slice('warning: '.length));
-        }
-        if (!result.storageFullSkip && skip) {
-            result.storageFullSkip = redaction_redactEvidenceText(skip);
+        else if (!seen.has(text)) {
+            const warning = text.slice(level[0].length);
+            if (seen.size < 32) {
+                seen.add(text);
+                result.warnings.push(warning);
+            }
+            else {
+                // The final shutdown warning can arrive after a long-running proxy's early warnings.
+                latestWarning = warning;
+            }
         }
     };
     const consume = (text) => {
@@ -103565,6 +103458,9 @@ function readProxyFailures(filePath) {
         if (descriptor !== undefined) {
             external_fs_namespaceObject.closeSync(descriptor);
         }
+    }
+    if (latestWarning !== undefined) {
+        result.warnings[result.warnings.length - 1] = latestWarning;
     }
     return result;
 }
@@ -103644,15 +103540,12 @@ function reportProxyExit(port) {
     if (!port) {
         return;
     }
-    const { failure, warnings, storageFullSkip } = readProxyFailures(proxyLogPath(port));
+    const { failure, warnings } = readProxyFailures(proxyLogPath(port));
     if (failure) {
         throw new Error(`BoringCache proxy shutdown failed: ${failure}`);
     }
     for (const warning of warnings) {
         core_warning(warning);
-    }
-    if (storageFullSkip && !warnings.some(line => line.includes(storageFullSkip))) {
-        core_warning(storageFullSkip);
     }
 }
 function proxyProbeHost(host) {
@@ -104848,10 +104741,39 @@ const isUnstringifiable = (val) =>
  * @returns {boolean} True if the value is a RawJSON instance.
  */
 const isRawJSON = (val) =>
-  val !== null &&
-  typeof val === "object" &&
-  val.constructor &&
-  val.constructor.name === "RawJSON";
+  typeof JSON.isRawJSON === "function" && JSON.isRawJSON(val);
+
+/**
+ * Decodes custom-format BigInt strings and unescapes noise strings.
+ *
+ * @param {any} value Candidate value to decode.
+ * @returns {any} Converted BigInt, unescaped noise string, or original value.
+ */
+const decodeMarkedString = (value) => {
+  if (typeof value !== "string") return value;
+
+  if (customFormat.test(value)) return BigInt(value.slice(0, -1));
+
+  if (noiseValue.test(value)) return value.slice(0, -1);
+
+  return value;
+};
+
+/**
+ * Invokes a user reviver function if provided, preserving receiver and arguments.
+ *
+ * @param {Reviver | undefined} reviver Custom reviver callback.
+ * @param {any} thisArg Receiver value (`this`) for the callback.
+ * @param {string | number | undefined} key Current property key or array index.
+ * @param {any} value Current value.
+ * @param {{ source: string }} [context] Native JSON.parse reviver context when available.
+ * @returns {any} Transformed value or original value when reviver is absent.
+ */
+const applyUserReviver = (reviver, thisArg, key, value, context) => {
+  if (typeof reviver !== "function") return value;
+
+  return reviver.call(thisArg, key, value, context);
+};
 
 /**
  * Iteratively converts a JS value to a JSON string.
@@ -104876,10 +104798,11 @@ const stringifyIteratively = (rootValue, replacer, spaceParam) => {
   const propertyList = Array.isArray(replacer)
     ? new Set(replacer.map(String))
     : null;
+  const supportsRawJSON = "rawJSON" in JSON;
 
   /**
-   * Prepares a value for stringification by resolving toJSON, handling BigInts,
-   * applying custom replacers, and unwrapping primitive objects.
+   * Prepares a value for stringification by resolving toJSON, applying custom replacers,
+   * handling BigInts/noise strings, and unwrapping primitive objects.
    *
    * @param {object|Array} parent The parent object or array holding the value.
    * @param {string} key The key associated with the value.
@@ -104892,20 +104815,6 @@ const stringifyIteratively = (rootValue, replacer, spaceParam) => {
 
     if (hasToJSON) {
       val = val.toJSON(key);
-    }
-
-    const isNoise = typeof val === "string" && noiseValue.test(val);
-
-    if (isNoise) return val + "n";
-
-    const isBigInt = typeof val === "bigint";
-
-    if (isBigInt) {
-      const supportsRawJSON = "rawJSON" in JSON;
-
-      if (supportsRawJSON) return JSON.rawJSON(val.toString());
-
-      return val.toString() + "n";
     }
 
     if (isFunctionReplacer) {
@@ -104923,6 +104832,16 @@ const stringifyIteratively = (rootValue, replacer, spaceParam) => {
       if (isPrimitiveWrapper) {
         val = val.valueOf();
       }
+    }
+
+    if (!supportsRawJSON && typeof val === "string" && noiseValue.test(val)) {
+      return val + "n";
+    }
+
+    if (typeof val === "bigint") {
+      if (supportsRawJSON) return JSON.rawJSON(val.toString());
+
+      return val.toString() + "n";
     }
 
     return val;
@@ -105089,6 +105008,49 @@ const stringifyIteratively = (rootValue, replacer, spaceParam) => {
 };
 
 /**
+ * Builds a native JSON.stringify replacer callback that filters object keys by allowlist,
+ * invokes custom replacers on original values, marks noise strings, and maps BigInts.
+ *
+ * @param {Replacer | Array<string | number> | null | undefined} replacer User replacer function or property allowlist.
+ * @param {(val: bigint) => any} mapBigInt Mapper converting BigInt values to JSON.rawJSON or suffixed strings.
+ * @param {boolean} markNoise Whether to append an extra `"n"` to noise strings for fallback unescaping.
+ * @returns {(this: any, key: string, val: any) => any} Replacer callback for native JSON.stringify.
+ */
+const createStringifyReplacer = (replacer, mapBigInt, markNoise) => {
+  const isFunctionReplacer = typeof replacer === "function";
+  const propertyList = Array.isArray(replacer)
+    ? new Set(replacer.map(String))
+    : null;
+
+  return function (key, val) {
+    const isTopLevel = key === "";
+    const isPlainHolderObject =
+      typeof this === "object" && this !== null && !Array.isArray(this);
+    const isFilteredKey =
+      !isTopLevel &&
+      propertyList !== null &&
+      isPlainHolderObject &&
+      !propertyList.has(String(key));
+
+    if (isFilteredKey) return undefined;
+
+    if (isFunctionReplacer) {
+      val = replacer.call(this, key, val);
+    }
+
+    if (markNoise && typeof val === "string" && noiseValue.test(val)) {
+      return val + "n";
+    }
+
+    if (typeof val === "bigint") {
+      return mapBigInt(val);
+    }
+
+    return val;
+  };
+};
+
+/**
  * Converts a JavaScript value to a JSON string.
  *
  * Supports serialization of BigInt values using two strategies:
@@ -105112,46 +105074,23 @@ const JSONStringify = (value, replacer, space) => {
     if (supportsRawJSON) {
       return originalStringify(
         value,
-        (key, val) => {
-          if (typeof val === "bigint") return JSON.rawJSON(val.toString());
-
-          const hasFunctionReplacer = typeof replacer === "function";
-
-          if (hasFunctionReplacer) return replacer(key, val);
-
-          const isKeyInArrayReplacer =
-            Array.isArray(replacer) && replacer.includes(key);
-
-          if (isKeyInArrayReplacer) return val;
-
-          return val;
-        },
+        createStringifyReplacer(
+          replacer,
+          (val) => JSON.rawJSON(val.toString()),
+          false,
+        ),
         space,
       );
     }
 
-    if (!value) return originalStringify(value, replacer, space);
+    // `0n` is falsy but must go through the BigInt path
+    if (!value && typeof value !== "bigint") {
+      return originalStringify(value, replacer, space);
+    }
 
     const convertedToCustomJSON = originalStringify(
       value,
-      (key, val) => {
-        const isNoise = typeof val === "string" && noiseValue.test(val);
-
-        if (isNoise) return val.toString() + "n"; // Mark noise values with additional "n" to offset the deletion of one "n" during the processing
-
-        if (typeof val === "bigint") return val.toString() + "n";
-
-        const hasFunctionReplacer = typeof replacer === "function";
-
-        if (hasFunctionReplacer) return replacer(key, val);
-
-        const isKeyInArrayReplacer =
-          Array.isArray(replacer) && replacer.includes(key);
-
-        if (isKeyInArrayReplacer) return val;
-
-        return val;
-      },
+      createStringifyReplacer(replacer, (val) => val.toString() + "n", true),
       space,
     );
 
@@ -105160,9 +105099,7 @@ const JSONStringify = (value, replacer, space) => {
       "$1$2$3",
     ); // Delete one "n" off the end of every BigInt value
 
-    const denoisedJSON = processedJSON.replace(noiseStringify, "$1$2$3"); // Remove one "n" off the end of every noisy string
-
-    return denoisedJSON;
+    return processedJSON.replace(noiseStringify, "$1$2$3"); // Remove one "n" off the end of every noisy string
   } catch (error) {
     if (error instanceof RangeError) {
       const convertedJSON = stringifyIteratively(value, replacer, space);
@@ -105224,20 +105161,15 @@ const isContextSourceSupported = () => {
  * @param {Reviver} [userReviver] User's custom reviver function.
  * @returns {any} The transformed value.
  */
-const convertMarkedBigIntsReviver = (key, value, context, userReviver) => {
-  const isCustomFormatBigInt =
-    typeof value === "string" && customFormat.test(value);
+const convertMarkedBigIntsReviver = function (
+  key,
+  value,
+  context,
+  userReviver,
+) {
+  value = decodeMarkedString(value);
 
-  if (isCustomFormatBigInt) return BigInt(value.slice(0, -1));
-
-  const isNoiseValue = typeof value === "string" && noiseValue.test(value);
-  if (isNoiseValue) return value.slice(0, -1);
-
-  const hasUserReviver = typeof userReviver === "function";
-
-  if (!hasUserReviver) return value;
-
-  return userReviver(key, value, context);
+  return applyUserReviver(userReviver, this, key, value, context);
 };
 
 /**
@@ -105252,21 +105184,19 @@ const convertMarkedBigIntsReviver = (key, value, context, userReviver) => {
  * @returns {any} Parsed JavaScript value.
  */
 const JSONParseV2 = (text, reviver) => {
-  return JSON.parse(text, (key, value, context) => {
+  return JSON.parse(text, function (key, value, context) {
     const isNumber = typeof value === "number";
-    const isOutOfBounds =
-      value > Number.MAX_SAFE_INTEGER || value < Number.MIN_SAFE_INTEGER;
-    const isBigNumber = isNumber && isOutOfBounds;
-    const isInt = context && intRegex.test(context.source);
-    const isBigInt = isBigNumber && isInt;
+    const isBigNumber =
+      isNumber &&
+      (value > Number.MAX_SAFE_INTEGER || value < Number.MIN_SAFE_INTEGER);
+    const hasSource =
+      context !== undefined && typeof context.source === "string";
+    const isIntSource = hasSource && intRegex.test(context.source);
+    const isBigInt = isBigNumber && isIntSource;
 
-    if (isBigInt) return BigInt(context.source);
+    if (isBigInt) value = BigInt(context.source);
 
-    const hasCustomReviver = typeof reviver === "function";
-
-    if (!hasCustomReviver) return value;
-
-    return reviver(key, value, context);
+    return applyUserReviver(reviver, this, key, value, context);
   });
 };
 
@@ -105307,25 +105237,9 @@ const applyReviverIteratively = (parsed, userReviver) => {
       }
     } else {
       const { parent, key } = node;
-      let value = parent[key];
+      let value = decodeMarkedString(parent[key]);
 
-      if (typeof value === "string") {
-        const isCustomFormatBigInt = customFormat.test(value);
-
-        if (isCustomFormatBigInt) {
-          value = BigInt(value.slice(0, -1));
-        } else {
-          const isNoise = noiseValue.test(value);
-
-          if (isNoise) value = value.slice(0, -1);
-        }
-      }
-
-      const hasUserReviver = typeof userReviver === "function";
-
-      if (hasUserReviver) {
-        value = userReviver.call(parent, key, value);
-      }
+      value = applyUserReviver(userReviver, parent, key, value);
 
       const isDeleted = value === undefined;
 
@@ -105393,7 +105307,8 @@ const serializeBigInts = (text) => {
  * @throws {SyntaxError} If text is not valid JSON.
  */
 const JSONParse = (text, reviver) => {
-  if (!text) return originalParse(text, reviver);
+  // Native JSON.parse coerces non-string input via toString, so delegate to it
+  if (typeof text !== "string" || !text) return originalParse(text, reviver);
 
   try {
     if (isContextSourceSupported()) return JSONParseV2(text, reviver); // Shortcut to a faster (2x) and simpler version
@@ -105401,9 +105316,15 @@ const JSONParse = (text, reviver) => {
     // Find and mark big numbers with "n"
     const serializedData = serializeBigInts(text);
 
-    return originalParse(serializedData, (key, value, context) =>
-      convertMarkedBigIntsReviver(key, value, context, reviver),
-    );
+    return originalParse(serializedData, function (key, value, context) {
+      return convertMarkedBigIntsReviver.call(
+        this,
+        key,
+        value,
+        context,
+        reviver,
+      );
+    });
   } catch (error) {
     if (error instanceof RangeError) {
       const serializedData = serializeBigInts(text);
@@ -105467,7 +105388,7 @@ class RequestError extends Error {
 
 
 // pkg/dist-src/version.js
-var dist_bundle_VERSION = "10.0.16";
+var dist_bundle_VERSION = "10.0.19";
 
 // pkg/dist-src/defaults.js
 var defaults_default = {
@@ -105545,10 +105466,7 @@ async function fetchWrapper(requestOptions) {
   }
   const status = fetchResponse.status;
   const url = fetchResponse.url;
-  const responseHeaders = {};
-  for (const [key, value] of fetchResponse.headers) {
-    responseHeaders[key] = value;
-  }
+  const responseHeaders = Object.fromEntries(fetchResponse.headers);
   const octokitResponse = {
     url,
     status,
@@ -105618,7 +105536,7 @@ async function getResponseData(response) {
   }
 }
 function isJSONResponse(mimetype) {
-  return mimetype.type === "application/json" || mimetype.type === "application/scim+json";
+  return mimetype.type === "application/json" || mimetype.type === "application/graphql-response+json" || mimetype.type === "application/scim+json";
 }
 function toErrorMessage(data) {
   if (typeof data === "string") {
@@ -105630,9 +105548,9 @@ function toErrorMessage(data) {
   if (typeof data === "object" && data !== null && "message" in data) {
     const objectData = data;
     const suffix = "documentation_url" in objectData ? ` - ${objectData.documentation_url}` : "";
-    return Array.isArray(objectData.errors) ? `${objectData.message}: ${objectData.errors.map((v) => JSON.stringify(v)).join(", ")}${suffix}` : `${objectData.message}${suffix}`;
+    return Array.isArray(objectData.errors) ? `${objectData.message}: ${objectData.errors.map((v) => JSONStringify(v)).join(", ")}${suffix}` : `${objectData.message}${suffix}`;
   }
-  return `Unknown error: ${JSON.stringify(data)}`;
+  return `Unknown error: ${JSONStringify(data)}`;
 }
 
 // pkg/dist-src/with-defaults.js
@@ -109240,11 +109158,9 @@ async function requestCliTrustDecision(requested, runCli) {
     catch (error) {
         throw new Error(`Unable to execute the CLI trust resolver: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (unsupportedTrustCommand(exitCode, stderr)) {
-        throw new Error(`The installed BoringCache CLI does not provide \`boringcache ci trust\`. Set cli-version to ${MINIMUM_TRUST_CLI_VERSION} or later.`);
-    }
     if (exitCode !== 0) {
-        throw new Error(`The CLI trust resolver failed with exit code ${exitCode}${stderr.trim() ? `: ${stderr.trim()}` : '.'}`);
+        const guidance = exitCode === 2 ? ` The trust resolver requires CLI ${MINIMUM_TRUST_CLI_VERSION} or later.` : '';
+        throw new Error(`The CLI trust resolver failed with exit code ${exitCode}.${guidance}${stderr.trim() ? `\n${stderr.trim()}` : ''}`);
     }
     if (!stdout.trim()) {
         throw new Error('The CLI trust resolver returned no decision.');
@@ -109255,10 +109171,6 @@ async function requestCliTrustDecision(requested, runCli) {
     catch (error) {
         throw new Error(`The CLI trust resolver returned an invalid decision: ${error instanceof Error ? error.message : String(error)}`);
     }
-}
-function unsupportedTrustCommand(exitCode, stderr) {
-    return exitCode === 2
-        && /unrecognized subcommand\s+['"`](?:ci|trust)['"`]/i.test(stderr);
 }
 function validateTrustDecision(value, requested, forcedSource) {
     const decision = record(value, 'trust decision');
@@ -109516,8 +109428,8 @@ function renderCompilerCacheSummary(observation, publication) {
     lines.push(`**Publication:** ${publication.headline} — ${publication.detail}`);
     return `${lines.join('\n')}\n`;
 }
-async function writeCompilerCacheJobSummary(observation, publication) {
-    if (!observation && publication.status !== 'skipped_storage_full') {
+async function writeCompilerCacheJobSummary(observation, publication, showPublication = false) {
+    if (!observation && !showPublication) {
         return;
     }
     if (!(process.env.GITHUB_STEP_SUMMARY || '').trim()) {
@@ -109777,7 +109689,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.52.1',
+        cliVersion: getInput('cli-version') || 'v1.53.0',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -109992,6 +109904,299 @@ async function applyCliPlanEnv(plan) {
     }
 }
 
+;// CONCATENATED MODULE: ./dist/core/evidence.js
+
+
+
+
+
+
+
+let processEvidenceId;
+function ensureCiRunStartedAt(now = new Date()) {
+    const existing = (process.env.BORINGCACHE_CI_RUN_STARTED_AT || '').trim();
+    if (existing)
+        return existing;
+    const startedAt = now.toISOString();
+    process.env.BORINGCACHE_CI_RUN_STARTED_AT = startedAt;
+    core.exportVariable('BORINGCACHE_CI_RUN_STARTED_AT', startedAt);
+    return startedAt;
+}
+function cacheUnavailablePhaseSummary() {
+    return {
+        status: 'cache_unavailable',
+        headline: 'BoringCache access unavailable',
+        detail: 'The Machine connection did not start, so this step restored nothing and its post step saves nothing.',
+        next_step: 'Check the Machine connection, or set fail-on-cache-error: true to fail the job when it cannot start.',
+    };
+}
+function restorePhaseSummary(options) {
+    if (options.cacheHit === undefined) {
+        return {
+            status: 'cache_result_not_evaluated',
+            headline: 'Cache setup completed',
+            detail: 'This setup step prepared BoringCache but did not measure reuse by the wrapped build.',
+            next_step: 'Use the build cache imports, cached steps, and transfer evidence to judge reuse.',
+        };
+    }
+    if (options.cacheHit) {
+        const hitDetail = 'BoringCache restored at least one requested cache for this step.';
+        if (options.saveCapable) {
+            return {
+                status: 'cache_hit',
+                headline: 'Cache restored',
+                detail: hitDetail,
+                next_step: 'Continue the workflow; the post step can refresh save-expected tags.',
+            };
+        }
+        return {
+            status: 'cache_hit_restore_only',
+            headline: 'Cache restored',
+            detail: `${hitDetail} This run is restore-only: ${options.trustState.detail}`,
+            next_step: options.trustState.next_step,
+        };
+    }
+    if (options.saveCapable) {
+        return {
+            status: 'cache_miss_will_save',
+            headline: 'No cache restored',
+            detail: 'BoringCache did not restore a matching cache; this workflow can save one in the post step.',
+            next_step: 'Let the post step finish, then inspect the post phase if the next run stays cold.',
+        };
+    }
+    return {
+        status: 'cache_miss_restore_only',
+        headline: 'No cache restored',
+        detail: `BoringCache did not restore a matching cache, and this run is restore-only: ${options.trustState.detail}`,
+        next_step: options.trustState.next_step,
+    };
+}
+function postPhaseSummary(saveStatus, trustState) {
+    switch (saveStatus) {
+        case 'staged':
+            return {
+                status: 'staged',
+                headline: 'Cache candidate staged',
+                detail: 'BoringCache staged immutable archive entries without moving published tags.',
+                next_step: 'Select the exact candidate in a trusted solve or promote the exact archive snapshot.',
+            };
+        case 'mode_post_and_generic_stage':
+            return {
+                status: 'staged',
+                headline: 'Cache candidates staged',
+                detail: 'BoringCache completed mode-specific candidate publication and staged immutable archive entries without moving published tags.',
+                next_step: 'Select exact candidates in a trusted solve or promote an exact archive snapshot.',
+            };
+        case 'mode_post_staged':
+            return {
+                status: 'staged',
+                headline: 'Cache candidate staged',
+                detail: 'BoringCache completed mode-specific immutable candidate publication without moving the published tag.',
+                next_step: 'Select the exact candidate in a trusted Docker or BuildKit solve.',
+            };
+        case 'saved':
+            return {
+                status: 'saved',
+                headline: 'Cache saved',
+                detail: 'BoringCache saved archive entries for future runs.',
+                next_step: 'The next matching run can restore these entries.',
+            };
+        case 'mode_post_and_generic_save':
+            return {
+                status: 'saved',
+                headline: 'Cache saved',
+                detail: 'BoringCache completed mode-specific post work and saved archive entries for future runs.',
+                next_step: 'The next matching run can restore these caches.',
+            };
+        case 'no_generic_save':
+            return {
+                status: 'no_generic_save',
+                headline: 'No archive save needed',
+                detail: 'The post step had no archive entries to save.',
+                next_step: 'No action is needed unless archive entries were expected.',
+            };
+        case 'mode_post_no_generic_save':
+            return {
+                status: 'mode_post_no_generic_save',
+                headline: 'Mode post step completed',
+                detail: 'BoringCache completed mode-specific post work; there were no archive entries to save.',
+                next_step: 'No action is needed unless archive entries were expected.',
+            };
+        case 'restore_only':
+        case 'mode_post_restore_only':
+            return {
+                status: 'restore_only',
+                headline: 'Restore-only run completed',
+                detail: `BoringCache did not publish cache changes: ${trustState.detail}`,
+                next_step: trustState.next_step,
+            };
+        case 'save_never':
+        case 'mode_post_save_never':
+            return {
+                status: 'save_never',
+                headline: 'Publication disabled',
+                detail: 'BoringCache published nothing because save is never; the post step only released this job\'s cache resources.',
+                next_step: 'Set save to on-success or always when this workflow should publish caches.',
+            };
+        case 'skipped_missing_token':
+        case 'mode_post_missing_token':
+            return {
+                status: 'skipped_missing_token',
+                headline: 'Publication skipped: missing token capability',
+                detail: `BoringCache could not apply trust-policy ${trustState.requested_policy}: ${trustState.detail}`,
+                next_step: trustState.next_step,
+            };
+        default:
+            return {
+                status: saveStatus || 'completed',
+                headline: 'Post step completed',
+                detail: `BoringCache post step completed with status ${saveStatus || 'completed'} and trust state ${trustState.status}.`,
+                next_step: 'Inspect mode-specific evidence if cache behavior is still unclear.',
+            };
+    }
+}
+function failurePhaseSummary(phase, error) {
+    const phaseName = phase === 'post' ? 'Post step' : 'Restore';
+    return {
+        status: 'failed',
+        headline: `${phaseName} failed`,
+        detail: actionErrorMessage(error),
+        next_step: 'Open the action logs and fix the reported error; the evidence file keeps the redacted failure context.',
+    };
+}
+function actionEvidenceProductRefs(cliVersion) {
+    const productRefs = {
+        schema_version: 1,
+        cli_version: cliVersion.trim(),
+    };
+    const actionRepository = (process.env.GITHUB_ACTION_REPOSITORY || '').trim();
+    const actionRef = (process.env.GITHUB_ACTION_REF || '').trim();
+    if (actionRef) {
+        const actionSha = /^[0-9a-f]{40}$/i.test(actionRef) ? actionRef.toLowerCase() : undefined;
+        const recordedActionRef = actionSha || actionRef;
+        productRefs.action_ref = actionRepository ? `${actionRepository}@${recordedActionRef}` : recordedActionRef;
+        if (actionSha) {
+            productRefs.action_sha = actionSha;
+        }
+    }
+    return productRefs;
+}
+function writeActionEvidence(phase, payload, productRefs) {
+    const evidencePath = actionEvidencePath();
+    const current = readActionEvidence(evidencePath);
+    const now = new Date().toISOString();
+    const evidence = {
+        schema_version: 'boringcache_one_evidence.v1',
+        generated_at: current.generated_at || now,
+        updated_at: now,
+        product_refs: productRefs || current.product_refs,
+        phases: sanitizeEvidencePhases({
+            ...current.phases,
+            [phase]: payload,
+        }),
+    };
+    try {
+        external_fs_namespaceObject.writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+        setOutput('evidence-path', evidencePath);
+        lifecycle_state_saveActionState('evidence-id', currentEvidenceId());
+        return evidencePath;
+    }
+    catch (error) {
+        core_warning(`Could not write BoringCache evidence file at ${evidencePath}: ${errorMessage(error)}`);
+        return '';
+    }
+}
+function writeActionFailureEvidence(phase, error, context = {}) {
+    return writeActionEvidence(phase, {
+        ...context,
+        phase_status: 'failed',
+        phase_summary: failurePhaseSummary(phase, error),
+        error: evidenceError(error),
+    });
+}
+function actionErrorMessage(error) {
+    return redaction_redactEvidenceText(errorMessage(error)).slice(0, 2000);
+}
+// Each Action invocation owns one opaque evidence id. GitHub runs the main and
+// post entrypoints in separate processes, so only the id crosses that boundary.
+// Hashing it into a basename keeps state and environment values out of filesystem
+// path expressions while still letting post reopen the main process's envelope.
+function currentEvidenceId() {
+    const savedEvidenceId = (getActionState('evidence-id') || '').trim();
+    if (savedEvidenceId) {
+        return savedEvidenceId;
+    }
+    if (processEvidenceId) {
+        return processEvidenceId;
+    }
+    processEvidenceId = external_crypto_namespaceObject.randomUUID();
+    return processEvidenceId;
+}
+function actionEvidencePath() {
+    const digest = external_crypto_namespaceObject.createHash('sha256').update(currentEvidenceId()).digest('hex');
+    const basename = external_path_namespaceObject.basename(`boringcache-one-evidence-${digest}.json`);
+    return external_path_namespaceObject.join(external_os_.tmpdir(), basename);
+}
+function readActionEvidence(filePath) {
+    try {
+        const parsed = JSON.parse(external_fs_namespaceObject.readFileSync(filePath, 'utf8'));
+        if (isActionEvidence(parsed)) {
+            return parsed;
+        }
+    }
+    catch {
+        // A missing or malformed local evidence file should not fail cache setup.
+    }
+    return {
+        schema_version: 'boringcache_one_evidence.v1',
+        phases: {},
+    };
+}
+function isActionEvidence(value) {
+    if (!value || typeof value !== 'object') {
+        return false;
+    }
+    const candidate = value;
+    return candidate.schema_version === 'boringcache_one_evidence.v1'
+        && !!candidate.phases
+        && typeof candidate.phases === 'object'
+        && !Array.isArray(candidate.phases);
+}
+function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+function evidenceError(error) {
+    const errorType = error instanceof Error && error.name ? error.name : typeof error;
+    return {
+        type: errorType,
+        message: actionErrorMessage(error),
+    };
+}
+function sanitizeEvidencePhases(phases) {
+    return Object.fromEntries(Object.entries(phases).map(([phase, payload]) => [
+        phase,
+        sanitizeEvidenceRecord(payload),
+    ]));
+}
+function sanitizeEvidenceRecord(record) {
+    return sanitizeEvidenceValue(record);
+}
+function sanitizeEvidenceValue(value) {
+    if (typeof value === 'string') {
+        return redaction_redactEvidenceText(value);
+    }
+    if (Array.isArray(value)) {
+        return value.map((item) => sanitizeEvidenceValue(item));
+    }
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+            key,
+            sanitizeEvidenceValue(item),
+        ]));
+    }
+    return value;
+}
+
 ;// CONCATENATED MODULE: ./dist/core/candidates.js
 
 
@@ -110065,6 +110270,85 @@ function utils_resolveTrustDecision(requested) {
 
 
 
+
+;// CONCATENATED MODULE: ./dist/core/archive-publication.js
+function readOutcomes(value) {
+    if (!value || typeof value !== 'object') {
+        return undefined;
+    }
+    const fields = value;
+    const { requested, completed, superseded, storage_quota_exceeded, skipped, pending, failed } = fields;
+    const counts = [requested, completed, superseded, storage_quota_exceeded, skipped, pending, failed];
+    if (!counts.every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) {
+        return undefined;
+    }
+    const outcomes = { requested, completed, superseded, storage_quota_exceeded, skipped, pending, failed };
+    return outcomes.requested === outcomes.completed + outcomes.superseded + outcomes.storage_quota_exceeded
+        + outcomes.skipped + outcomes.pending + outcomes.failed ? outcomes : undefined;
+}
+function countEntries(count) {
+    return `${count} ${count === 1 ? 'entry' : 'entries'}`;
+}
+function archivePublicationEvidence(document, staged) {
+    const phase = document?.schema_version === 'cache_phase_evidence.v1' && document.phase === 'save'
+        ? document : null;
+    const outcomes = readOutcomes(phase?.publication);
+    if (!outcomes) {
+        // Earlier CLIs report whether every entry completed, but cannot describe a skip.
+        if (phase?.publication === undefined && phase?.published === true) {
+            return {};
+        }
+        return { summary: {
+                status: 'save_outcome_unavailable',
+                headline: 'Cache save outcome unavailable',
+                detail: 'The CLI did not report which archive entries completed.',
+                next_step: 'See the post-step CLI output for details.',
+            } };
+    }
+    const { requested, completed, superseded, storage_quota_exceeded: quota, skipped, pending, failed } = outcomes;
+    if (requested > 0 && completed === requested) {
+        return { outcomes };
+    }
+    if (requested === 0) {
+        return { outcomes, summary: {
+                status: 'save_not_run',
+                headline: 'Cache save did not run',
+                detail: 'The CLI did not attempt an archive save.',
+                next_step: 'See the post-step CLI output if you expected a save.',
+            } };
+    }
+    if (quota === requested) {
+        return { outcomes, summary: {
+                status: 'skipped_storage_full',
+                headline: 'Cache save skipped: storage full',
+                detail: 'The cache storage allowance had no room for this save. Existing caches stay available.',
+                next_step: 'Delete unused caches, shorten retention, or increase the allowance.',
+            } };
+    }
+    if (superseded === requested) {
+        return { outcomes, summary: {
+                status: 'skipped_superseded',
+                headline: 'Cache save skipped: newer snapshot kept',
+                detail: 'BoringCache kept the newer cache snapshot available for future runs.',
+                next_step: '',
+            } };
+    }
+    const details = [
+        completed && `${countEntries(completed)} ${staged ? 'ready as candidates' : 'ready for future restores'}.`,
+        superseded && `Kept newer snapshots for ${countEntries(superseded)}.`,
+        quota && `Skipped ${countEntries(quota)} because the cache storage allowance was full.`,
+        skipped && `Skipped ${countEntries(skipped)}.`,
+        pending && `Publication was still pending for ${countEntries(pending)}.`,
+        failed && `Save failed for ${countEntries(failed)}.`,
+    ].filter(Boolean);
+    return { outcomes, summary: {
+            status: completed > 0 ? 'save_partial' : 'save_incomplete',
+            headline: completed > 0 ? 'Cache save partially completed' : 'Cache save did not complete',
+            detail: details.join(' '),
+            next_step: quota > 0 ? 'Delete unused caches, shorten retention, or increase the allowance.'
+                : 'See the post-step CLI output for details.',
+        } };
+}
 
 ;// CONCATENATED MODULE: ./dist/core/native-process.js
 
@@ -112138,6 +112422,11 @@ async function runModeSave(mode, options = {}) {
 
 
 
+
+
+
+
+
 function buildCliSetupOptions(cliVersion, cliPlatform) {
     return {
         version: cliVersion,
@@ -112181,7 +112470,7 @@ function emitProxyLogTail(diagnostics) {
         }
     }
 }
-async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, genericWorkspace, genericEntries, trustState, saveStatus) {
+async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, genericWorkspace, genericEntries, trustState, saveStatus, archivePublication) {
     const diagnostics = loadDiagnosticsConfig(inputs);
     const proxyLogPath = getActionState('proxy-log-path') || getActionState('mode-proxy-log-path');
     const candidateReceiptFile = getActionState('candidate-receipt-file');
@@ -112189,7 +112478,7 @@ async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, g
     const xcodeEvidencePath = getActionState('mode-xcode-evidence-json');
     const xcodeEvidence = readXcodeEvidence(xcodeEvidencePath);
     const nativeToolEvidence = compilerCacheObservation();
-    const phaseSummary = postPhaseSummary(saveStatus, trustState);
+    const phaseSummary = archivePublication?.summary ?? postPhaseSummary(saveStatus, trustState);
     writeActionEvidence('post', {
         phase_status: 'completed',
         phase_summary: phaseSummary,
@@ -112200,13 +112489,14 @@ async function emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory, g
         generic_entries: genericEntries || '',
         trust_state: trustState,
         diagnostics_level: diagnostics.level,
-        save_status: saveStatus,
+        save_status: archivePublication?.summary?.status ?? saveStatus,
+        archive_publication: archivePublication?.outcomes,
         proxy_log_path: proxyLogPath || '',
         staged_candidates: stagedCandidates,
         xcode_evidence_path: xcodeEvidencePath || '',
         xcode_evidence: xcodeEvidence || {},
     });
-    await writeCompilerCacheJobSummary(nativeToolEvidence, phaseSummary);
+    await writeCompilerCacheJobSummary(nativeToolEvidence, phaseSummary, !!archivePublication?.summary);
     await runDiagnosticsGroup(diagnostics, 'BoringCache Post-Step Diagnostics', async () => {
         info(`resolved-mode: ${resolvedMode || '(none)'}`);
         info(`working-directory: ${workingDirectory || process.cwd()}`);
@@ -112359,26 +112649,27 @@ async function run() {
         if (inputs.failOnCacheError) {
             args.push('--fail-on-cache-error');
         }
-        let storageFullSkip = '';
-        await setup_execBoringCache(args, {
-            listeners: {
-                errline: (line) => {
-                    storageFullSkip ||= cacheStorageFullSkip(line);
-                },
-            },
-        });
-        if (storageFullSkip) {
-            core_warning(storageFullSkip);
+        const evidenceFile = external_path_namespaceObject.join(external_os_.tmpdir(), `boringcache-one-archive-save-${(0,external_crypto_namespaceObject.randomUUID)()}.json`);
+        let publication;
+        try {
+            await setup_execBoringCache([...args, '--phase-evidence-json', evidenceFile]);
         }
-        await emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory || process.cwd(), genericWorkspace, genericEntries, trustState, storageFullSkip
-            ? 'skipped_storage_full'
-            : resolvedTrustPolicy === 'stage'
-                ? resolvedMode && resolvedMode !== 'archive'
-                    ? 'mode_post_and_generic_stage'
-                    : 'staged'
-                : resolvedMode && resolvedMode !== 'archive'
-                    ? 'mode_post_and_generic_save'
-                    : 'saved');
+        finally {
+            publication = archivePublicationEvidence(external_fs_namespaceObject.existsSync(evidenceFile) ? shared_readBoundedJsonObject(evidenceFile) : null, resolvedTrustPolicy === 'stage');
+            postFailureContext.archive_publication = publication.outcomes;
+            try {
+                external_fs_namespaceObject.rmSync(evidenceFile, { force: true });
+            }
+            catch (error) {
+                core_debug(`Could not remove archive save evidence: ${actionErrorMessage(error)}`);
+            }
+        }
+        if (publication.outcomes?.storage_quota_exceeded && publication.summary) {
+            core_warning(`${publication.summary.headline}. ${publication.summary.detail}`);
+        }
+        await emitPostStepDiagnostics(inputs, resolvedMode, workingDirectory || process.cwd(), genericWorkspace, genericEntries, trustState, resolvedTrustPolicy === 'stage'
+            ? resolvedMode && resolvedMode !== 'archive' ? 'mode_post_and_generic_stage' : 'staged'
+            : resolvedMode && resolvedMode !== 'archive' ? 'mode_post_and_generic_save' : 'saved', publication);
     }
     catch (error) {
         identityFailed = error instanceof WorkloadIdentityError;

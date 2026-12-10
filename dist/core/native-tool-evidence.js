@@ -91,8 +91,8 @@ export function renderCompilerCacheSummary(observation, publication) {
     lines.push(`**Publication:** ${publication.headline} — ${publication.detail}`);
     return `${lines.join('\n')}\n`;
 }
-export async function writeCompilerCacheJobSummary(observation, publication) {
-    if (!observation && publication.status !== 'skipped_storage_full') {
+export async function writeCompilerCacheJobSummary(observation, publication, showPublication = false) {
+    if (!observation && !showPublication) {
         return;
     }
     if (!(process.env.GITHUB_STEP_SUMMARY || '').trim()) {
