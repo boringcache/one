@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.53.1] - 2026-12-14
+
+### Changed
+
+- The Action installs BoringCache CLI v1.53.1 by default. Parallel Cache
+  and Artifacts requests can reuse a capability for the same session and grant.
+- Builds that use the managed BuildKit image get v0.35.2-bc.1, which fixes
+  a race when parallel steps read dependency results and includes the
+  [BuildKit 0.35.2 security updates](https://github.com/moby/buildkit/releases/tag/v0.35.2).
+
 ## [1.53.0] - 2026-12-10
 
 ### Changed
@@ -496,7 +506,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.53.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.53.1...HEAD
+[1.53.1]: https://github.com/boringcache/one/compare/v1.53.0...v1.53.1
 [1.53.0]: https://github.com/boringcache/one/compare/v1.52.1...v1.53.0
 [1.52.1]: https://github.com/boringcache/one/compare/v1.52.0...v1.52.1
 [1.52.0]: https://github.com/boringcache/one/compare/v1.51.0...v1.52.0
