@@ -7,6 +7,7 @@ export async function runWithoutCache(inputs) {
     if (inputs.lookupOnly)
         return false;
     switch (mode) {
+        case 'ci':
         case 'archive':
         case 'bazel':
         case 'ccache':

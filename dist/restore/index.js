@@ -103193,9 +103193,10 @@ function normalizeMode(value) {
         case 'sccache':
         case 'turbo':
         case 'xcode':
+        case 'ci':
             return normalized;
         default:
-            throw new Error(`Unsupported mode "${value}". Expected archive, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
+            throw new Error(`Unsupported mode "${value}". Expected archive, ci, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
     }
 }
 function resolveModeSpec(mode) {
@@ -103401,399 +103402,6 @@ function getCacheTagPrefix(resolvedArchivePrefix) {
 async function applyCliPlanEnv(plan) {
     for (const [key, value] of Object.entries(plan.envVars)) {
         exportVariable(key, value);
-    }
-}
-
-;// CONCATENATED MODULE: ./dist/core/artifacts.js
-
-
-
-const INPUT_NAMES = [
-    'artifact-command', 'artifact-path', 'artifact-name', 'artifact-id',
-    'artifact-workspace', 'artifact-retention-days', 'artifact-include-hidden',
-];
-const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
-const MAX_INVENTORY_PAGES = 100;
-function getArtifactInputs(mode) {
-    if (mode !== 'artifact') {
-        const supplied = INPUT_NAMES.filter((name) => {
-            const value = getInput(name);
-            return value && !(name === 'artifact-include-hidden' && value === 'false');
-        });
-        if (supplied.length)
-            throw new Error(`${supplied.join(', ')} requires mode: artifact.`);
-        return undefined;
-    }
-    const command = getInput('artifact-command');
-    if (command !== 'push' && command !== 'pull') {
-        throw new Error('mode: artifact requires artifact-command: push or pull.');
-    }
-    const inputs = {
-        command,
-        paths: getInput('artifact-path').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
-        name: getInput('artifact-name'),
-        id: getInput('artifact-id'),
-        workspace: getInput('artifact-workspace'),
-        retentionDays: getInput('artifact-retention-days'),
-        includeHidden: getBooleanInput('artifact-include-hidden'),
-    };
-    if (getInput('cache-profiles') || getInput('proxy-port') ||
-        ['save-always', 'lookup-only', 'fail-on-cache-miss', 'fail-on-cache-error'].some((name) => getBooleanInput(name))) {
-        throw new Error('Artifact transfers run in this step and fail on errors; cache profiles, proxy ports, and cache lifecycle flags do not apply.');
-    }
-    if (command === 'push') {
-        if (!inputs.paths.length)
-            throw new Error('Artifact push requires artifact-path.');
-        if (inputs.id)
-            throw new Error('artifact-id is only valid for artifact-command: pull.');
-        if (inputs.retentionDays && !/^(?:[1-9]\d?|[1-3]\d{2}|400)$/.test(inputs.retentionDays)) {
-            throw new Error('artifact-retention-days must be an integer from 1 to 400.');
-        }
-    }
-    else {
-        if (Boolean(inputs.id) === Boolean(inputs.name)) {
-            throw new Error('Artifact pull requires exactly one of artifact-id or artifact-name.');
-        }
-        if (inputs.id && !/^art_[A-Za-z0-9]+$/.test(inputs.id)) {
-            throw new Error('artifact-id must be an immutable art_... ID.');
-        }
-        if (inputs.paths.length > 1)
-            throw new Error('Artifact pull accepts one destination in artifact-path.');
-        if (inputs.retentionDays || inputs.includeHidden) {
-            throw new Error('Artifact retention and hidden-file selection apply only to artifact-command: push.');
-        }
-    }
-    return inputs;
-}
-async function artifactJson(args) {
-    const stdout = [];
-    let stderr = '';
-    let bytes = 0;
-    const status = await setup_execBoringCache(['artifact', ...args, '--json'], {
-        silent: true,
-        ignoreReturnCode: true,
-        listeners: {
-            stdout: (data) => {
-                bytes += data.length;
-                if (bytes <= MAX_OUTPUT_BYTES)
-                    stdout.push(data);
-            },
-            stderr: (data) => { stderr = `${stderr}${data.toString()}`.slice(-8000); },
-        },
-    });
-    if (status !== 0)
-        throw new Error(`Artifact ${args[0]} failed (exit ${status}).${stderr.trim() ? ` ${stderr.trim()}` : ''}`);
-    if (bytes > MAX_OUTPUT_BYTES)
-        throw new Error('Artifact CLI response exceeds the supported size.');
-    let result;
-    try {
-        result = JSON.parse(Buffer.concat(stdout).toString('utf8'));
-    }
-    catch {
-        throw new Error('Artifact CLI returned invalid JSON.');
-    }
-    if (!result || result.schema_version !== 1)
-        throw new Error('Artifact CLI returned an unsupported response schema.');
-    return result;
-}
-async function resolveArtifactId(inputs, workspaceArgs) {
-    if (inputs.id)
-        return inputs.id;
-    const runId = process.env.GITHUB_RUN_ID;
-    const attempt = process.env.GITHUB_RUN_ATTEMPT;
-    if (!runId || !attempt)
-        throw new Error('Artifact name lookup requires GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT; use artifact-id outside a workflow run.');
-    let selected;
-    for (let page = 1; page <= MAX_INVENTORY_PAGES; page++) {
-        const result = await artifactJson(['list', '--name', inputs.name, '--limit', '100', '--page', String(page), ...workspaceArgs]);
-        if (!Array.isArray(result.artifacts) || result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0) {
-            throw new Error('Artifact CLI returned an invalid inventory.');
-        }
-        for (const artifact of result.artifacts) {
-            if (artifact.name === inputs.name && artifact.status === 'ready' && artifact.source_type === 'cli' &&
-                artifact.source_run_id === runId && String(artifact.source_context?.run_attempt) === attempt) {
-                if (selected)
-                    throw new Error('More than one ready artifact matches this name, run, and attempt; use artifact-id.');
-                if (!/^art_[A-Za-z0-9]+$/.test(artifact.id))
-                    throw new Error('Artifact inventory returned an invalid ID.');
-                selected = artifact.id;
-            }
-        }
-        if (page * 100 >= result.total) {
-            if (!selected)
-                throw new Error('No ready artifact matches this name, run, and attempt; use the upload artifact-id for another run.');
-            return selected;
-        }
-    }
-    throw new Error('Artifact name lookup exceeded 10,000 entries; use the upload artifact-id.');
-}
-async function transferArtifact(inputs) {
-    const workspaceArgs = inputs.workspace ? ['--workspace', inputs.workspace] : [];
-    let args;
-    let selectedId = '';
-    if (inputs.command === 'push') {
-        args = ['push', ...workspaceArgs];
-        if (inputs.name)
-            args.push('--name', inputs.name);
-        if (inputs.retentionDays)
-            args.push('--retention-days', inputs.retentionDays);
-        if (inputs.includeHidden)
-            args.push('--include-hidden');
-        // Absolute paths also keep option-shaped filenames literal. The CLI owns glob expansion.
-        args.push(...inputs.paths.map((value) => external_path_namespaceObject.resolve(value)));
-    }
-    else {
-        selectedId = await resolveArtifactId(inputs, workspaceArgs);
-        args = ['pull', selectedId, ...workspaceArgs];
-        if (inputs.paths[0])
-            args.push(external_path_namespaceObject.resolve(inputs.paths[0]));
-    }
-    const result = await artifactJson(args);
-    const receipt = result.artifact;
-    if (!receipt || !/^art_[A-Za-z0-9]+$/.test(receipt.id) || receipt.status !== 'ready' ||
-        !/^sha256:[a-f0-9]{64}$/.test(receipt.content_digest) || (selectedId && receipt.id !== selectedId)) {
-        throw new Error('Artifact CLI did not return the expected ready artifact receipt.');
-    }
-    if (inputs.command === 'pull' && (typeof result.destination !== 'string' || !result.destination)) {
-        throw new Error('Artifact pull did not return its completed destination.');
-    }
-    setOutput('artifact-id', receipt.id);
-    setOutput('artifact-digest', receipt.content_digest);
-    if (inputs.command === 'pull')
-        setOutput('artifact-download-path', external_path_namespaceObject.resolve(result.destination));
-    info(`Artifact ${receipt.id} ${inputs.command === 'push' ? 'uploaded' : 'downloaded'}.`);
-    return {
-        operation: inputs.command,
-        artifact_id: receipt.id,
-        artifact_digest: receipt.content_digest,
-        artifact_status: receipt.status,
-        ...(inputs.command === 'pull' ? { destination: external_path_namespaceObject.resolve(result.destination) } : {}),
-    };
-}
-
-;// CONCATENATED MODULE: external "timers/promises"
-const promises_namespaceObject = require("timers/promises");
-;// CONCATENATED MODULE: ./dist/core/workload-identity.js
-
-
-
-
-
-
-
-
-
-
-
-const BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
-const TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_SIGSTORE';
-const BORINGBUILD_TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_BORINGBUILD_OIDC';
-const TRUST_POLICY_SHA256_ENV = 'BORINGCACHE_TRUST_POLICY_SHA256';
-const START_TIMEOUT_MS = 90_000;
-const STOP_TIMEOUT_MS = 60_000;
-const POLL_MS = 100;
-// GitHub owns the interval between main and post. The CLI owns authentication
-// and renews its session while this credential-free child waits for post-save.
-const KEEP_SESSION = `
-const fs = require('fs');
-const path = require('path');
-const directory = process.argv[1];
-const brokerFile = process.env.BORINGCACHE_CI_BROKER_FILE;
-if (!brokerFile) process.exit(1);
-const ready = path.join(directory, 'ready');
-fs.writeFileSync(ready + '.tmp', brokerFile, { mode: 0o600 });
-fs.renameSync(ready + '.tmp', ready);
-const timer = setInterval(() => {
-  if (!fs.existsSync(path.join(directory, 'keepalive'))) clearInterval(timer);
-}, 100);
-`;
-class WorkloadIdentityError extends Error {
-}
-// The Machine connection could not start. Callers apply fail-on-cache-error;
-// configuration errors keep the base class and always fail.
-class WorkloadSessionStartError extends WorkloadIdentityError {
-}
-const WORKLOAD_CREDENTIAL_ENV = [
-    'BORINGCACHE_RESTORE_TOKEN', 'BORINGCACHE_STAGE_TOKEN', 'BORINGCACHE_SAVE_TOKEN',
-    'BORINGCACHE_ADMIN_TOKEN', 'BORINGCACHE_API_TOKEN', 'BORINGCACHE_TOKEN',
-    'BORINGCACHE_TOKEN_FILE',
-    'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
-    'CIRCLE_OIDC_TOKEN', 'CIRCLE_OIDC_TOKEN_V2', 'BORINGCACHE_OIDC_TOKEN',
-];
-function removeWorkloadCredentials() {
-    for (const name of WORKLOAD_CREDENTIAL_ENV) {
-        delete process.env[name];
-    }
-}
-function startupFailure(directory, reason) {
-    const detail = readLogTail(external_path_namespaceObject.join(directory, 'session.log'), 10).join('\n');
-    return new WorkloadSessionStartError(redactEvidenceText(`Unable to start the Machine connection: ${reason}${detail ? `\n${detail}` : ''}`));
-}
-function configureTrustProvider() {
-    for (const [name, environment] of [
-        ['trust-provider', TRUST_PROVIDER_ENV],
-        ['boringbuild-trust-provider', BORINGBUILD_TRUST_PROVIDER_ENV],
-    ]) {
-        const candidates = [
-            external_path_namespaceObject.resolve(__dirname, '..', name, 'index.js'),
-            external_path_namespaceObject.resolve(__dirname, '..', '..', 'dist', name, 'index.js'),
-        ];
-        const provider = candidates.find((candidate) => external_fs_namespaceObject.existsSync(candidate));
-        if (!provider) {
-            throw new WorkloadIdentityError(`The bundled ${name} is missing. Reinstall boringcache/one from an immutable release.`);
-        }
-        const command = JSON.stringify([process.execPath, provider]);
-        process.env[environment] = command;
-        exportVariable(environment, command);
-    }
-    const inputPolicyDigest = (getInput('trust-policy-sha256') || '').trim();
-    const environmentPolicyDigest = (process.env[TRUST_POLICY_SHA256_ENV] || '').trim();
-    if (inputPolicyDigest && environmentPolicyDigest && inputPolicyDigest !== environmentPolicyDigest) {
-        throw new WorkloadIdentityError('trust-policy-sha256 conflicts with BORINGCACHE_TRUST_POLICY_SHA256 from the runner environment.');
-    }
-    const policyDigest = inputPolicyDigest || environmentPolicyDigest;
-    if (!policyDigest)
-        return;
-    if (!/^sha256:[0-9a-f]{64}$/.test(policyDigest)) {
-        throw new WorkloadIdentityError('trust-policy-sha256 must use sha256 followed by 64 lowercase hexadecimal characters.');
-    }
-    process.env[TRUST_POLICY_SHA256_ENV] = policyDigest;
-    exportVariable(TRUST_POLICY_SHA256_ENV, policyDigest);
-}
-function useBroker(file) {
-    process.env[BROKER_FILE_ENV] = file;
-    removeWorkloadCredentials();
-}
-function rememberBroker(file) {
-    saveActionState('ci-broker-file', file);
-    useBroker(file);
-}
-async function startWorkloadIdentity() {
-    configureTrustProvider();
-    if (hasBrokeredWorkloadIdentity()) {
-        rememberBroker(process.env[BROKER_FILE_ENV].trim());
-        return;
-    }
-    // Explicit split credentials select the static path. Once either path is
-    // selected, an authentication failure never switches to the other one.
-    if (hasRestoreToken())
-        return;
-    if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL && !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-        return;
-    const directory = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_.tmpdir(), 'boringcache-one-session-'));
-    external_fs_namespaceObject.chmodSync(directory, 0o700);
-    saveActionState('ci-session-directory', directory);
-    external_fs_namespaceObject.writeFileSync(external_path_namespaceObject.join(directory, 'keepalive'), '', { mode: 0o600 });
-    const log = external_fs_namespaceObject.openSync(external_path_namespaceObject.join(directory, 'session.log'), 'wx', 0o600);
-    let child;
-    try {
-        child = (0,external_child_process_namespaceObject.spawn)('boringcache', [
-            'ci', 'run', '--oidc-provider', 'auto', '--',
-            process.execPath, '-e', KEEP_SESSION, directory,
-        ], {
-            detached: true,
-            windowsHide: true,
-            stdio: ['ignore', 'ignore', log],
-            // Keep RUNNER_TRACKING_ID so GitHub also reaps the supervisor if a
-            // failed or cancelled job skips post-save. Its temp cleanup owns every
-            // file, including the CLI's private broker directory, on that path.
-            env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory },
-        });
-    }
-    finally {
-        external_fs_namespaceObject.closeSync(log);
-    }
-    let spawnError;
-    child.on('error', (error) => { spawnError = error; });
-    child.unref();
-    try {
-        const deadline = Date.now() + START_TIMEOUT_MS;
-        const ready = external_path_namespaceObject.join(directory, 'ready');
-        while (!external_fs_namespaceObject.existsSync(ready)) {
-            if (spawnError || child.exitCode !== null || child.signalCode !== null) {
-                const reason = spawnError?.message || (child.signalCode
-                    ? `CLI stopped by ${child.signalCode}.`
-                    : `CLI exited with code ${child.exitCode}.`);
-                throw startupFailure(directory, reason);
-            }
-            if (Date.now() >= deadline) {
-                throw startupFailure(directory, 'CLI startup timed out.');
-            }
-            await (0,promises_namespaceObject.setTimeout)(POLL_MS);
-        }
-        const stat = external_fs_namespaceObject.lstatSync(ready);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) {
-            throw new WorkloadIdentityError('The Machine connection returned an invalid startup handle.');
-        }
-        const file = external_fs_namespaceObject.readFileSync(ready, 'utf8');
-        if (!external_path_namespaceObject.isAbsolute(file) || /[\r\n\0]/.test(file)) {
-            throw new WorkloadIdentityError('The Machine connection returned an invalid broker path.');
-        }
-        rememberBroker(file);
-        await checkWorkloadIdentity();
-        exportVariable(BROKER_FILE_ENV, file);
-        diagnostics_routineInfo('Machine connection ready. The CLI will renew it through post-save.');
-    }
-    catch (error) {
-        external_fs_namespaceObject.rmSync(external_path_namespaceObject.join(directory, 'keepalive'), { force: true });
-        const deadline = Date.now() + 10_000;
-        while (!spawnError && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
-            await (0,promises_namespaceObject.setTimeout)(POLL_MS);
-        }
-        // Before readiness no other Action can use this process. Retain its child
-        // object instead of persisting a PID that a later step could reuse.
-        if (child.exitCode === null && child.signalCode === null && !spawnError) {
-            if (process.platform === 'win32') {
-                child.kill('SIGTERM');
-            }
-            else if (child.pid) {
-                // The CLI and its broker share this detached process group. Its
-                // separately grouped keeper exits when keepalive is removed above.
-                try {
-                    process.kill(-child.pid, 'SIGTERM');
-                }
-                catch { /* Already stopped. */ }
-            }
-        }
-        throw error;
-    }
-}
-function restoreWorkloadIdentity() {
-    const file = getActionState('ci-broker-file');
-    if (file)
-        useBroker(file);
-}
-async function checkWorkloadIdentity() {
-    if (!lifecycle_state_getActionState('ci-broker-file'))
-        return;
-    try {
-        // Validate the live session without replacing the saved publication plan.
-        const status = await setup_execBoringCache(['ci', 'trust', '--request', 'restore', '--json'], { silent: true });
-        if (status !== 0)
-            throw new WorkloadIdentityError('The session check failed.');
-    }
-    catch {
-        throw new WorkloadIdentityError('The Machine connection is unavailable or expired. Cache access has stopped without falling back to a static credential. Rerun the job after restoring the connection.');
-    }
-}
-async function stopWorkloadIdentity() {
-    const directory = lifecycle_state_getActionState('ci-session-directory');
-    if (!directory)
-        return;
-    external_fs_namespaceObject.rmSync(external_path_namespaceObject.join(directory, 'keepalive'), { force: true });
-    const file = lifecycle_state_getActionState('ci-broker-file');
-    const deadline = Date.now() + STOP_TIMEOUT_MS;
-    while (file && external_fs_namespaceObject.existsSync(file)) {
-        if (Date.now() >= deadline) {
-            throw new WorkloadIdentityError('The Machine connection did not stop within 60 seconds.');
-        }
-        await (0,promises_namespaceObject.setTimeout)(POLL_MS);
-    }
-    external_fs_namespaceObject.rmSync(directory, { recursive: true, force: true });
-    saveActionState('ci-session-directory', '');
-    if (process.env[BROKER_FILE_ENV] === file) {
-        delete process.env[BROKER_FILE_ENV];
-        exportVariable(BROKER_FILE_ENV, '');
     }
 }
 
@@ -109868,6 +109476,173 @@ async function writeCompilerCacheJobSummary(observation, publication, showPublic
 
 
 
+;// CONCATENATED MODULE: ./dist/core/artifacts.js
+
+
+
+const INPUT_NAMES = [
+    'artifact-command', 'artifact-path', 'artifact-name', 'artifact-id',
+    'artifact-workspace', 'artifact-retention-days', 'artifact-include-hidden',
+];
+const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+const MAX_INVENTORY_PAGES = 100;
+function getArtifactInputs(mode) {
+    if (mode !== 'artifact') {
+        const supplied = INPUT_NAMES.filter((name) => {
+            const value = getInput(name);
+            return value && !(name === 'artifact-include-hidden' && value === 'false');
+        });
+        if (supplied.length)
+            throw new Error(`${supplied.join(', ')} requires mode: artifact.`);
+        return undefined;
+    }
+    const command = getInput('artifact-command');
+    if (command !== 'push' && command !== 'pull') {
+        throw new Error('mode: artifact requires artifact-command: push or pull.');
+    }
+    const inputs = {
+        command,
+        paths: getInput('artifact-path').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        name: getInput('artifact-name'),
+        id: getInput('artifact-id'),
+        workspace: getInput('artifact-workspace'),
+        retentionDays: getInput('artifact-retention-days'),
+        includeHidden: getBooleanInput('artifact-include-hidden'),
+    };
+    if (getInput('cache-profiles') || getInput('proxy-port') ||
+        ['save-always', 'lookup-only', 'fail-on-cache-miss', 'fail-on-cache-error'].some((name) => getBooleanInput(name))) {
+        throw new Error('Artifact transfers run in this step and fail on errors; cache profiles, proxy ports, and cache lifecycle flags do not apply.');
+    }
+    if (command === 'push') {
+        if (!inputs.paths.length)
+            throw new Error('Artifact push requires artifact-path.');
+        if (inputs.id)
+            throw new Error('artifact-id is only valid for artifact-command: pull.');
+        if (inputs.retentionDays && !/^(?:[1-9]\d?|[1-3]\d{2}|400)$/.test(inputs.retentionDays)) {
+            throw new Error('artifact-retention-days must be an integer from 1 to 400.');
+        }
+    }
+    else {
+        if (Boolean(inputs.id) === Boolean(inputs.name)) {
+            throw new Error('Artifact pull requires exactly one of artifact-id or artifact-name.');
+        }
+        if (inputs.id && !/^art_[A-Za-z0-9]+$/.test(inputs.id)) {
+            throw new Error('artifact-id must be an immutable art_... ID.');
+        }
+        if (inputs.paths.length > 1)
+            throw new Error('Artifact pull accepts one destination in artifact-path.');
+        if (inputs.retentionDays || inputs.includeHidden) {
+            throw new Error('Artifact retention and hidden-file selection apply only to artifact-command: push.');
+        }
+    }
+    return inputs;
+}
+async function artifactJson(args) {
+    const stdout = [];
+    let stderr = '';
+    let bytes = 0;
+    const status = await setup_execBoringCache(['artifact', ...args, '--json'], {
+        silent: true,
+        ignoreReturnCode: true,
+        listeners: {
+            stdout: (data) => {
+                bytes += data.length;
+                if (bytes <= MAX_OUTPUT_BYTES)
+                    stdout.push(data);
+            },
+            stderr: (data) => { stderr = `${stderr}${data.toString()}`.slice(-8000); },
+        },
+    });
+    if (status !== 0)
+        throw new Error(`Artifact ${args[0]} failed (exit ${status}).${stderr.trim() ? ` ${stderr.trim()}` : ''}`);
+    if (bytes > MAX_OUTPUT_BYTES)
+        throw new Error('Artifact CLI response exceeds the supported size.');
+    let result;
+    try {
+        result = JSON.parse(Buffer.concat(stdout).toString('utf8'));
+    }
+    catch {
+        throw new Error('Artifact CLI returned invalid JSON.');
+    }
+    if (!result || result.schema_version !== 1)
+        throw new Error('Artifact CLI returned an unsupported response schema.');
+    return result;
+}
+async function resolveArtifactId(inputs, workspaceArgs) {
+    if (inputs.id)
+        return inputs.id;
+    const runId = process.env.GITHUB_RUN_ID;
+    const attempt = process.env.GITHUB_RUN_ATTEMPT;
+    if (!runId || !attempt)
+        throw new Error('Artifact name lookup requires GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT; use artifact-id outside a workflow run.');
+    let selected;
+    for (let page = 1; page <= MAX_INVENTORY_PAGES; page++) {
+        const result = await artifactJson(['list', '--name', inputs.name, '--limit', '100', '--page', String(page), ...workspaceArgs]);
+        if (!Array.isArray(result.artifacts) || result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0) {
+            throw new Error('Artifact CLI returned an invalid inventory.');
+        }
+        for (const artifact of result.artifacts) {
+            if (artifact.name === inputs.name && artifact.status === 'ready' && artifact.source_type === 'cli' &&
+                artifact.source_run_id === runId && String(artifact.source_context?.run_attempt) === attempt) {
+                if (selected)
+                    throw new Error('More than one ready artifact matches this name, run, and attempt; use artifact-id.');
+                if (!/^art_[A-Za-z0-9]+$/.test(artifact.id))
+                    throw new Error('Artifact inventory returned an invalid ID.');
+                selected = artifact.id;
+            }
+        }
+        if (page * 100 >= result.total) {
+            if (!selected)
+                throw new Error('No ready artifact matches this name, run, and attempt; use the upload artifact-id for another run.');
+            return selected;
+        }
+    }
+    throw new Error('Artifact name lookup exceeded 10,000 entries; use the upload artifact-id.');
+}
+async function transferArtifact(inputs) {
+    const workspaceArgs = inputs.workspace ? ['--workspace', inputs.workspace] : [];
+    let args;
+    let selectedId = '';
+    if (inputs.command === 'push') {
+        args = ['push', ...workspaceArgs];
+        if (inputs.name)
+            args.push('--name', inputs.name);
+        if (inputs.retentionDays)
+            args.push('--retention-days', inputs.retentionDays);
+        if (inputs.includeHidden)
+            args.push('--include-hidden');
+        // Absolute paths also keep option-shaped filenames literal. The CLI owns glob expansion.
+        args.push(...inputs.paths.map((value) => external_path_namespaceObject.resolve(value)));
+    }
+    else {
+        selectedId = await resolveArtifactId(inputs, workspaceArgs);
+        args = ['pull', selectedId, ...workspaceArgs];
+        if (inputs.paths[0])
+            args.push(external_path_namespaceObject.resolve(inputs.paths[0]));
+    }
+    const result = await artifactJson(args);
+    const receipt = result.artifact;
+    if (!receipt || !/^art_[A-Za-z0-9]+$/.test(receipt.id) || receipt.status !== 'ready' ||
+        !/^sha256:[a-f0-9]{64}$/.test(receipt.content_digest) || (selectedId && receipt.id !== selectedId)) {
+        throw new Error('Artifact CLI did not return the expected ready artifact receipt.');
+    }
+    if (inputs.command === 'pull' && (typeof result.destination !== 'string' || !result.destination)) {
+        throw new Error('Artifact pull did not return its completed destination.');
+    }
+    setOutput('artifact-id', receipt.id);
+    setOutput('artifact-digest', receipt.content_digest);
+    if (inputs.command === 'pull')
+        setOutput('artifact-download-path', external_path_namespaceObject.resolve(result.destination));
+    info(`Artifact ${receipt.id} ${inputs.command === 'push' ? 'uploaded' : 'downloaded'}.`);
+    return {
+        operation: inputs.command,
+        artifact_id: receipt.id,
+        artifact_digest: receipt.content_digest,
+        artifact_status: receipt.status,
+        ...(inputs.command === 'pull' ? { destination: external_path_namespaceObject.resolve(result.destination) } : {}),
+    };
+}
+
 ;// CONCATENATED MODULE: ./dist/core/action-inputs.js
 
 
@@ -109893,7 +109668,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.53.1',
+        cliVersion: getInput('cli-version') || 'v1.54.0',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -110282,6 +110057,309 @@ function utils_resolveTrustDecision(requested) {
 
 
 
+
+;// CONCATENATED MODULE: ./dist/modes/ci.js
+
+
+
+
+
+
+const stopVariable = 'BORINGCACHE_CI_STOP_FILE';
+async function stopHostedJob(stop = lifecycle_state_getActionState('ci-stop-file')) {
+    if (!stop)
+        return;
+    // Managed stop waits for the CLI to drain before the workload broker exits.
+    await setup_execBoringCache(['ci', 'stop'], {
+        env: { ...process.env, [stopVariable]: stop },
+    });
+}
+async function startHostedJob(inputs) {
+    if (inputs.lookupOnly || inputs.failOnCacheMiss || inputs.proxyPort || inputs.gradleHome) {
+        throw new Error('Use a dedicated cache mode for lookup-only, fail-on-cache-miss, proxy-port or gradle-home.');
+    }
+    const args = ['ci', 'start', '--workspace-root', inputs.workingDirectory, ...plan_cacheProfileArgs(cacheProfileNames(inputs.cacheProfiles))];
+    if (inputs.readOnly)
+        args.push('--read-only');
+    // Isolate the CLI's command files so a disabled start cannot adopt another
+    // step's stop handle. The CLI owns all tool settings and path selection.
+    const dir = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(external_os_.tmpdir(), 'boringcache-one-ci-'));
+    const envFile = external_path_namespaceObject.join(dir, 'env');
+    const pathFile = external_path_namespaceObject.join(dir, 'path');
+    let stop = '';
+    try {
+        external_fs_namespaceObject.writeFileSync(envFile, '');
+        external_fs_namespaceObject.writeFileSync(pathFile, '');
+        let settings = [];
+        try {
+            await setup_execBoringCache(args, {
+                cwd: inputs.workingDirectory,
+                env: { ...process.env, GITHUB_ENV: envFile, GITHUB_PATH: pathFile },
+            });
+        }
+        finally {
+            settings = external_fs_namespaceObject.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean);
+            stop = settings.find(line => line.startsWith(stopVariable + '='))?.slice(stopVariable.length + 1) || '';
+        }
+        const bin = external_fs_namespaceObject.readFileSync(pathFile, 'utf8').trim();
+        if (!stop || !bin)
+            throw new Error('Hosted caching is unavailable. Check the workspace, credentials and CLI support for ci start.');
+        for (const line of settings) {
+            const offset = line.indexOf('=');
+            const name = line.slice(0, offset);
+            if (name !== stopVariable)
+                exportVariable(name, line.slice(offset + 1));
+        }
+        addPath(bin);
+        saveActionState('ci-stop-file', stop);
+        saveActionState('ci-strict', String(inputs.failOnCacheError));
+        saveActionState('resolved-mode', 'ci');
+        return true;
+    }
+    catch (error) {
+        if (stop) {
+            try {
+                await stopHostedJob(stop);
+            }
+            catch {
+                core_warning('Could not stop the incomplete hosted cache session.');
+            }
+        }
+        if (inputs.failOnCacheError)
+            throw error;
+        core_warning('Hosted caching did not start. Check the workspace, credentials and CLI support for ci start. The job will continue without caching.');
+        return false;
+    }
+    finally {
+        external_fs_namespaceObject.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+;// CONCATENATED MODULE: external "timers/promises"
+const promises_namespaceObject = require("timers/promises");
+;// CONCATENATED MODULE: ./dist/core/workload-identity.js
+
+
+
+
+
+
+
+
+
+
+
+const BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
+const TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_SIGSTORE';
+const BORINGBUILD_TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_BORINGBUILD_OIDC';
+const TRUST_POLICY_SHA256_ENV = 'BORINGCACHE_TRUST_POLICY_SHA256';
+const START_TIMEOUT_MS = 90_000;
+const STOP_TIMEOUT_MS = 60_000;
+const POLL_MS = 100;
+// GitHub owns the interval between main and post. The CLI owns authentication
+// and renews its session while this credential-free child waits for post-save.
+const KEEP_SESSION = `
+const fs = require('fs');
+const path = require('path');
+const directory = process.argv[1];
+const brokerFile = process.env.BORINGCACHE_CI_BROKER_FILE;
+if (!brokerFile) process.exit(1);
+const ready = path.join(directory, 'ready');
+fs.writeFileSync(ready + '.tmp', brokerFile, { mode: 0o600 });
+fs.renameSync(ready + '.tmp', ready);
+const timer = setInterval(() => {
+  if (!fs.existsSync(path.join(directory, 'keepalive'))) clearInterval(timer);
+}, 100);
+`;
+class WorkloadIdentityError extends Error {
+}
+// The Machine connection could not start. Callers apply fail-on-cache-error;
+// configuration errors keep the base class and always fail.
+class WorkloadSessionStartError extends WorkloadIdentityError {
+}
+const WORKLOAD_CREDENTIAL_ENV = [
+    'BORINGCACHE_RESTORE_TOKEN', 'BORINGCACHE_STAGE_TOKEN', 'BORINGCACHE_SAVE_TOKEN',
+    'BORINGCACHE_ADMIN_TOKEN', 'BORINGCACHE_API_TOKEN', 'BORINGCACHE_TOKEN',
+    'BORINGCACHE_TOKEN_FILE',
+    'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+    'CIRCLE_OIDC_TOKEN', 'CIRCLE_OIDC_TOKEN_V2', 'BORINGCACHE_OIDC_TOKEN',
+];
+function removeWorkloadCredentials() {
+    for (const name of WORKLOAD_CREDENTIAL_ENV) {
+        delete process.env[name];
+    }
+}
+function startupFailure(directory, reason) {
+    const detail = readLogTail(external_path_namespaceObject.join(directory, 'session.log'), 10).join('\n');
+    return new WorkloadSessionStartError(redactEvidenceText(`Unable to start the Machine connection: ${reason}${detail ? `\n${detail}` : ''}`));
+}
+function configureTrustProvider() {
+    for (const [name, environment] of [
+        ['trust-provider', TRUST_PROVIDER_ENV],
+        ['boringbuild-trust-provider', BORINGBUILD_TRUST_PROVIDER_ENV],
+    ]) {
+        const candidates = [
+            external_path_namespaceObject.resolve(__dirname, '..', name, 'index.js'),
+            external_path_namespaceObject.resolve(__dirname, '..', '..', 'dist', name, 'index.js'),
+        ];
+        const provider = candidates.find((candidate) => external_fs_namespaceObject.existsSync(candidate));
+        if (!provider) {
+            throw new WorkloadIdentityError(`The bundled ${name} is missing. Reinstall boringcache/one from an immutable release.`);
+        }
+        const command = JSON.stringify([process.execPath, provider]);
+        process.env[environment] = command;
+        exportVariable(environment, command);
+    }
+    const inputPolicyDigest = (getInput('trust-policy-sha256') || '').trim();
+    const environmentPolicyDigest = (process.env[TRUST_POLICY_SHA256_ENV] || '').trim();
+    if (inputPolicyDigest && environmentPolicyDigest && inputPolicyDigest !== environmentPolicyDigest) {
+        throw new WorkloadIdentityError('trust-policy-sha256 conflicts with BORINGCACHE_TRUST_POLICY_SHA256 from the runner environment.');
+    }
+    const policyDigest = inputPolicyDigest || environmentPolicyDigest;
+    if (!policyDigest)
+        return;
+    if (!/^sha256:[0-9a-f]{64}$/.test(policyDigest)) {
+        throw new WorkloadIdentityError('trust-policy-sha256 must use sha256 followed by 64 lowercase hexadecimal characters.');
+    }
+    process.env[TRUST_POLICY_SHA256_ENV] = policyDigest;
+    exportVariable(TRUST_POLICY_SHA256_ENV, policyDigest);
+}
+function useBroker(file) {
+    process.env[BROKER_FILE_ENV] = file;
+    removeWorkloadCredentials();
+}
+function rememberBroker(file) {
+    saveActionState('ci-broker-file', file);
+    useBroker(file);
+}
+async function startWorkloadIdentity() {
+    configureTrustProvider();
+    if (hasBrokeredWorkloadIdentity()) {
+        rememberBroker(process.env[BROKER_FILE_ENV].trim());
+        return;
+    }
+    // Explicit split credentials select the static path. Once either path is
+    // selected, an authentication failure never switches to the other one.
+    if (hasRestoreToken())
+        return;
+    if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL && !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        return;
+    const directory = external_fs_namespaceObject.mkdtempSync(external_path_namespaceObject.join(process.env.RUNNER_TEMP || external_os_.tmpdir(), 'boringcache-one-session-'));
+    external_fs_namespaceObject.chmodSync(directory, 0o700);
+    saveActionState('ci-session-directory', directory);
+    external_fs_namespaceObject.writeFileSync(external_path_namespaceObject.join(directory, 'keepalive'), '', { mode: 0o600 });
+    const log = external_fs_namespaceObject.openSync(external_path_namespaceObject.join(directory, 'session.log'), 'wx', 0o600);
+    let child;
+    try {
+        child = (0,external_child_process_namespaceObject.spawn)('boringcache', [
+            'ci', 'run', '--oidc-provider', 'auto', '--',
+            process.execPath, '-e', KEEP_SESSION, directory,
+        ], {
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', 'ignore', log],
+            // Keep RUNNER_TRACKING_ID so GitHub also reaps the supervisor if a
+            // failed or cancelled job skips post-save. Its temp cleanup owns every
+            // file, including the CLI's private broker directory, on that path.
+            env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory },
+        });
+    }
+    finally {
+        external_fs_namespaceObject.closeSync(log);
+    }
+    let spawnError;
+    child.on('error', (error) => { spawnError = error; });
+    child.unref();
+    try {
+        const deadline = Date.now() + START_TIMEOUT_MS;
+        const ready = external_path_namespaceObject.join(directory, 'ready');
+        while (!external_fs_namespaceObject.existsSync(ready)) {
+            if (spawnError || child.exitCode !== null || child.signalCode !== null) {
+                const reason = spawnError?.message || (child.signalCode
+                    ? `CLI stopped by ${child.signalCode}.`
+                    : `CLI exited with code ${child.exitCode}.`);
+                throw startupFailure(directory, reason);
+            }
+            if (Date.now() >= deadline) {
+                throw startupFailure(directory, 'CLI startup timed out.');
+            }
+            await (0,promises_namespaceObject.setTimeout)(POLL_MS);
+        }
+        const stat = external_fs_namespaceObject.lstatSync(ready);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) {
+            throw new WorkloadIdentityError('The Machine connection returned an invalid startup handle.');
+        }
+        const file = external_fs_namespaceObject.readFileSync(ready, 'utf8');
+        if (!external_path_namespaceObject.isAbsolute(file) || /[\r\n\0]/.test(file)) {
+            throw new WorkloadIdentityError('The Machine connection returned an invalid broker path.');
+        }
+        rememberBroker(file);
+        await checkWorkloadIdentity();
+        exportVariable(BROKER_FILE_ENV, file);
+        diagnostics_routineInfo('Machine connection ready. The CLI will renew it through post-save.');
+    }
+    catch (error) {
+        external_fs_namespaceObject.rmSync(external_path_namespaceObject.join(directory, 'keepalive'), { force: true });
+        const deadline = Date.now() + 10_000;
+        while (!spawnError && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+            await (0,promises_namespaceObject.setTimeout)(POLL_MS);
+        }
+        // Before readiness no other Action can use this process. Retain its child
+        // object instead of persisting a PID that a later step could reuse.
+        if (child.exitCode === null && child.signalCode === null && !spawnError) {
+            if (process.platform === 'win32') {
+                child.kill('SIGTERM');
+            }
+            else if (child.pid) {
+                // The CLI and its broker share this detached process group. Its
+                // separately grouped keeper exits when keepalive is removed above.
+                try {
+                    process.kill(-child.pid, 'SIGTERM');
+                }
+                catch { /* Already stopped. */ }
+            }
+        }
+        throw error;
+    }
+}
+function restoreWorkloadIdentity() {
+    const file = getActionState('ci-broker-file');
+    if (file)
+        useBroker(file);
+}
+async function checkWorkloadIdentity() {
+    if (!lifecycle_state_getActionState('ci-broker-file'))
+        return;
+    try {
+        // Validate the live session without replacing the saved publication plan.
+        const status = await setup_execBoringCache(['ci', 'trust', '--request', 'restore', '--json'], { silent: true });
+        if (status !== 0)
+            throw new WorkloadIdentityError('The session check failed.');
+    }
+    catch {
+        throw new WorkloadIdentityError('The Machine connection is unavailable or expired. Cache access has stopped without falling back to a static credential. Rerun the job after restoring the connection.');
+    }
+}
+async function stopWorkloadIdentity() {
+    const directory = lifecycle_state_getActionState('ci-session-directory');
+    if (!directory)
+        return;
+    external_fs_namespaceObject.rmSync(external_path_namespaceObject.join(directory, 'keepalive'), { force: true });
+    const file = lifecycle_state_getActionState('ci-broker-file');
+    const deadline = Date.now() + STOP_TIMEOUT_MS;
+    while (file && external_fs_namespaceObject.existsSync(file)) {
+        if (Date.now() >= deadline) {
+            throw new WorkloadIdentityError('The Machine connection did not stop within 60 seconds.');
+        }
+        await (0,promises_namespaceObject.setTimeout)(POLL_MS);
+    }
+    external_fs_namespaceObject.rmSync(directory, { recursive: true, force: true });
+    saveActionState('ci-session-directory', '');
+    if (process.env[BROKER_FILE_ENV] === file) {
+        delete process.env[BROKER_FILE_ENV];
+        exportVariable(BROKER_FILE_ENV, '');
+    }
+}
 
 ;// CONCATENATED MODULE: ./dist/core/native-process.js
 
@@ -112226,6 +112304,8 @@ async function oci_runBuildkitSave(_options = {}) { }
 
 async function runModeRestore(plan, inputs) {
     switch (plan.mode) {
+        case 'ci':
+            throw new Error('Hosted jobs use the CLI job lifecycle.');
         case 'artifact':
             throw new Error('Artifact transfers must run through the synchronous Artifact lifecycle.');
         case 'docker':
@@ -112268,6 +112348,7 @@ async function runModeRestore(plan, inputs) {
 }
 async function runModeSave(mode, options = {}) {
     switch (mode) {
+        case 'ci':
         case 'artifact':
             return;
         case 'docker':
@@ -112356,6 +112437,7 @@ async function runWithoutCache(inputs) {
     if (inputs.lookupOnly)
         return false;
     switch (mode) {
+        case 'ci':
         case 'archive':
         case 'bazel':
         case 'ccache':
@@ -112407,6 +112489,7 @@ async function runWithoutCache(inputs) {
 }
 
 ;// CONCATENATED MODULE: ./dist/restore.js
+
 
 
 
@@ -112545,6 +112628,10 @@ async function run() {
         if (inputs.savePolicy === 'always') {
             exportVariable(SAVE_ALWAYS_ENVIRONMENT, 'true');
         }
+        if (inputs.mode === 'ci') {
+            failureOperation = 'ci start';
+            process.chdir(inputs.workingDirectory);
+        }
         if (inputs.artifact) {
             failureOperation = `artifact ${inputs.artifact.command}`;
             process.chdir(inputs.workingDirectory);
@@ -112576,7 +112663,14 @@ async function run() {
             }, actionEvidenceProductRefs(inputs.cliVersion));
             return;
         }
-        const trustDecision = await utils_resolveTrustDecision(inputs.artifact?.command === 'pull' ? 'restore' : inputs.trustPolicy);
+        // A pull_request_target job can carry the base branch ref. Ask the CLI
+        // for restore access even if a runner also omitted its run identity.
+        const restoreJob = inputs.mode === 'ci' && (inputs.savePolicy === 'never'
+            || ['pull_request', 'pull_request_target'].includes(process.env.GITHUB_EVENT_NAME || ''));
+        if (inputs.mode === 'ci' && inputs.trustPolicy === 'stage') {
+            throw new Error('Use a dedicated cache mode for staging.');
+        }
+        const trustDecision = await utils_resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
         applyTrustEnvPolicy(trustDecision);
         const trustState = buildActionTrustState(trustDecision);
         const effectiveInputs = {
@@ -112584,6 +112678,23 @@ async function run() {
             readOnly: trustDecision.resolved === 'restore',
             stage: trustDecision.resolved === 'stage',
         };
+        if (inputs.mode === 'ci') {
+            const started = await startHostedJob(effectiveInputs);
+            writeActionEvidence('restore', {
+                phase_status: 'completed',
+                phase_summary: started ? {
+                    status: 'completed',
+                    headline: 'Hosted job cache started',
+                    detail: 'The CLI will cache supported commands in subsequent steps.',
+                    next_step: '',
+                } : cacheUnavailablePhaseSummary(),
+                mode,
+                working_directory: inputs.workingDirectory,
+                trust_state: trustState,
+                mode_evidence: { started },
+            }, actionEvidenceProductRefs(inputs.cliVersion));
+            return;
+        }
         if (inputs.artifact) {
             if (inputs.artifact.command === 'push' && !trustDecision.write_allowed) {
                 throw new Error(`Artifact upload denied: ${trustDecision.detail}`);

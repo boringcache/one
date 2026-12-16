@@ -43380,8 +43380,6 @@ function diagnostics_readLogTail(filePath, maxLines) {
     }
 }
 
-;// CONCATENATED MODULE: external "timers/promises"
-const promises_namespaceObject = require("timers/promises");
 // EXTERNAL MODULE: ./node_modules/semver/index.js
 var node_modules_semver = __nccwpck_require__(2088);
 ;// CONCATENATED MODULE: ./node_modules/@actions/tool-cache/lib/manifest.js
@@ -103115,227 +103113,195 @@ async function setup_execBoringCache(args, options = {}) {
     return await exec_exec('boringcache', args, executionOptions);
 }
 
-;// CONCATENATED MODULE: ./dist/core/workload-identity.js
+;// CONCATENATED MODULE: ./dist/core/plan.js
 
 
 
 
 
 
-
-
-
-
-
-const BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
-const TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_SIGSTORE';
-const BORINGBUILD_TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_BORINGBUILD_OIDC';
-const TRUST_POLICY_SHA256_ENV = 'BORINGCACHE_TRUST_POLICY_SHA256';
-const START_TIMEOUT_MS = 90_000;
-const STOP_TIMEOUT_MS = 60_000;
-const POLL_MS = 100;
-// GitHub owns the interval between main and post. The CLI owns authentication
-// and renews its session while this credential-free child waits for post-save.
-const KEEP_SESSION = (/* unused pure expression or super */ null && (`
-const fs = require('fs');
-const path = require('path');
-const directory = process.argv[1];
-const brokerFile = process.env.BORINGCACHE_CI_BROKER_FILE;
-if (!brokerFile) process.exit(1);
-const ready = path.join(directory, 'ready');
-fs.writeFileSync(ready + '.tmp', brokerFile, { mode: 0o600 });
-fs.renameSync(ready + '.tmp', ready);
-const timer = setInterval(() => {
-  if (!fs.existsSync(path.join(directory, 'keepalive'))) clearInterval(timer);
-}, 100);
-`));
-class WorkloadIdentityError extends Error {
-}
-// The Machine connection could not start. Callers apply fail-on-cache-error;
-// configuration errors keep the base class and always fail.
-class WorkloadSessionStartError extends (/* unused pure expression or super */ null && (WorkloadIdentityError)) {
-}
-const WORKLOAD_CREDENTIAL_ENV = [
-    'BORINGCACHE_RESTORE_TOKEN', 'BORINGCACHE_STAGE_TOKEN', 'BORINGCACHE_SAVE_TOKEN',
-    'BORINGCACHE_ADMIN_TOKEN', 'BORINGCACHE_API_TOKEN', 'BORINGCACHE_TOKEN',
-    'BORINGCACHE_TOKEN_FILE',
-    'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
-    'CIRCLE_OIDC_TOKEN', 'CIRCLE_OIDC_TOKEN_V2', 'BORINGCACHE_OIDC_TOKEN',
-];
-function removeWorkloadCredentials() {
-    for (const name of WORKLOAD_CREDENTIAL_ENV) {
-        delete process.env[name];
-    }
-}
-function startupFailure(directory, reason) {
-    const detail = readLogTail(path.join(directory, 'session.log'), 10).join('\n');
-    return new WorkloadSessionStartError(redactEvidenceText(`Unable to start the Machine connection: ${reason}${detail ? `\n${detail}` : ''}`));
-}
-function configureTrustProvider() {
-    for (const [name, environment] of [
-        ['trust-provider', TRUST_PROVIDER_ENV],
-        ['boringbuild-trust-provider', BORINGBUILD_TRUST_PROVIDER_ENV],
-    ]) {
-        const candidates = [
-            path.resolve(__dirname, '..', name, 'index.js'),
-            path.resolve(__dirname, '..', '..', 'dist', name, 'index.js'),
-        ];
-        const provider = candidates.find((candidate) => fs.existsSync(candidate));
-        if (!provider) {
-            throw new WorkloadIdentityError(`The bundled ${name} is missing. Reinstall boringcache/one from an immutable release.`);
+function splitEntriesInput(entries) {
+    const values = [];
+    let current = '';
+    for (let index = 0; index < entries.length; index += 1) {
+        const character = entries[index];
+        if (character === '\\' && entries[index + 1] === ',') {
+            current += ',';
+            index += 1;
         }
-        const command = JSON.stringify([process.execPath, provider]);
-        process.env[environment] = command;
-        core.exportVariable(environment, command);
+        else if (character === ',' || character === '\n') {
+            values.push(current);
+            current = '';
+        }
+        else if (character !== '\r') {
+            current += character;
+        }
     }
-    const inputPolicyDigest = (core.getInput('trust-policy-sha256') || '').trim();
-    const environmentPolicyDigest = (process.env[TRUST_POLICY_SHA256_ENV] || '').trim();
-    if (inputPolicyDigest && environmentPolicyDigest && inputPolicyDigest !== environmentPolicyDigest) {
-        throw new WorkloadIdentityError('trust-policy-sha256 conflicts with BORINGCACHE_TRUST_POLICY_SHA256 from the runner environment.');
-    }
-    const policyDigest = inputPolicyDigest || environmentPolicyDigest;
-    if (!policyDigest)
-        return;
-    if (!/^sha256:[0-9a-f]{64}$/.test(policyDigest)) {
-        throw new WorkloadIdentityError('trust-policy-sha256 must use sha256 followed by 64 lowercase hexadecimal characters.');
-    }
-    process.env[TRUST_POLICY_SHA256_ENV] = policyDigest;
-    core.exportVariable(TRUST_POLICY_SHA256_ENV, policyDigest);
+    values.push(current);
+    return values.filter((entry) => entry.trim());
 }
-function useBroker(file) {
-    process.env[BROKER_FILE_ENV] = file;
-    removeWorkloadCredentials();
+function plan_cacheProfileNames(input) {
+    return splitEntriesInput(input).map((entry) => entry.trim());
 }
-function rememberBroker(file) {
-    saveActionState('ci-broker-file', file);
-    useBroker(file);
+function plan_cacheProfileArgs(profiles) {
+    return profiles.flatMap((profile) => ['--profile', profile]);
 }
-async function startWorkloadIdentity() {
-    configureTrustProvider();
-    if (hasBrokeredWorkloadIdentity()) {
-        rememberBroker(process.env[BROKER_FILE_ENV].trim());
-        return;
+function parseCliVersion(version) {
+    const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+    if (!match) {
+        return null;
     }
-    // Explicit split credentials select the static path. Once either path is
-    // selected, an authentication failure never switches to the other one.
-    if (hasRestoreToken())
-        return;
-    if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL && !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-        return;
-    const directory = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'boringcache-one-session-'));
-    fs.chmodSync(directory, 0o700);
-    saveActionState('ci-session-directory', directory);
-    fs.writeFileSync(path.join(directory, 'keepalive'), '', { mode: 0o600 });
-    const log = fs.openSync(path.join(directory, 'session.log'), 'wx', 0o600);
-    let child;
-    try {
-        child = spawn('boringcache', [
-            'ci', 'run', '--oidc-provider', 'auto', '--',
-            process.execPath, '-e', KEEP_SESSION, directory,
-        ], {
-            detached: true,
-            windowsHide: true,
-            stdio: ['ignore', 'ignore', log],
-            // Keep RUNNER_TRACKING_ID so GitHub also reaps the supervisor if a
-            // failed or cancelled job skips post-save. Its temp cleanup owns every
-            // file, including the CLI's private broker directory, on that path.
-            env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory },
+    return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+async function resolveCliCapabilityVersion(version) {
+    const requestedVersion = version.trim();
+    if (requestedVersion.toLowerCase() === 'skip' || parseCliVersion(requestedVersion)) {
+        return requestedVersion;
+    }
+    let stdout = '';
+    let stderr = '';
+    const exitCode = await setup_execBoringCache(['--version'], {
+        ignoreReturnCode: true,
+        silent: true,
+        listeners: {
+            stdout: (data) => {
+                stdout += data.toString();
+            },
+            stderr: (data) => {
+                stderr += data.toString();
+            },
+        },
+    });
+    const output = `${stdout}\n${stderr}`;
+    const match = output.match(/\bboringcache\s+v?(\d+\.\d+\.\d+(?:[-+][^\s]+)?)/i);
+    if (exitCode !== 0 || !match) {
+        throw new Error(`Unable to determine installed BoringCache CLI capabilities for cli-version '${requestedVersion || '(empty)'}'. `
+            + `Expected 'boringcache --version' to report a semantic version, but it exited ${exitCode}`
+            + `${output.trim() ? `: ${output.trim()}` : '.'}`);
+    }
+    return match[1];
+}
+function archiveRunArgs(profiles, policy) {
+    const args = ['run', ...plan_cacheProfileArgs(profiles)];
+    if (policy.stage) {
+        args.push('--stage');
+    }
+    else {
+        args.push(policy.readOnly ? '--read-only' : '--write');
+    }
+    return args;
+}
+async function runDryRunPlan(workingDirectory, profiles, policy) {
+    const executePlan = async () => {
+        const args = [...archiveRunArgs(profiles, policy), '--dry-run', '--json'];
+        let stdout = '';
+        let stderr = '';
+        const exitCode = await exec.exec('boringcache', args, {
+            cwd: workingDirectory,
+            ignoreReturnCode: true,
+            silent: true,
+            listeners: {
+                stdout: (data) => {
+                    stdout += data.toString();
+                },
+                stderr: (data) => {
+                    stderr += data.toString();
+                },
+            },
         });
-    }
-    finally {
-        fs.closeSync(log);
-    }
-    let spawnError;
-    child.on('error', (error) => { spawnError = error; });
-    child.unref();
-    try {
-        const deadline = Date.now() + START_TIMEOUT_MS;
-        const ready = path.join(directory, 'ready');
-        while (!fs.existsSync(ready)) {
-            if (spawnError || child.exitCode !== null || child.signalCode !== null) {
-                const reason = spawnError?.message || (child.signalCode
-                    ? `CLI stopped by ${child.signalCode}.`
-                    : `CLI exited with code ${child.exitCode}.`);
-                throw startupFailure(directory, reason);
-            }
-            if (Date.now() >= deadline) {
-                throw startupFailure(directory, 'CLI startup timed out.');
-            }
-            await delay(POLL_MS);
+        if (exitCode !== 0) {
+            throw new Error(stderr.trim() || stdout.trim() || `boringcache run --dry-run --json exited with code ${exitCode}`);
         }
-        const stat = fs.lstatSync(ready);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) {
-            throw new WorkloadIdentityError('The Machine connection returned an invalid startup handle.');
+        try {
+            return JSON.parse(stdout);
         }
-        const file = fs.readFileSync(ready, 'utf8');
-        if (!path.isAbsolute(file) || /[\r\n\0]/.test(file)) {
-            throw new WorkloadIdentityError('The Machine connection returned an invalid broker path.');
+        catch (error) {
+            throw new Error(`Failed to parse boringcache dry-run JSON: ${error instanceof Error ? error.message : String(error)}`);
         }
-        rememberBroker(file);
-        await checkWorkloadIdentity();
-        core.exportVariable(BROKER_FILE_ENV, file);
-        routineInfo('Machine connection ready. The CLI will renew it through post-save.');
-    }
-    catch (error) {
-        fs.rmSync(path.join(directory, 'keepalive'), { force: true });
-        const deadline = Date.now() + 10_000;
-        while (!spawnError && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
-            await delay(POLL_MS);
-        }
-        // Before readiness no other Action can use this process. Retain its child
-        // object instead of persisting a PID that a later step could reuse.
-        if (child.exitCode === null && child.signalCode === null && !spawnError) {
-            if (process.platform === 'win32') {
-                child.kill('SIGTERM');
-            }
-            else if (child.pid) {
-                // The CLI and its broker share this detached process group. Its
-                // separately grouped keeper exits when keepalive is removed above.
-                try {
-                    process.kill(-child.pid, 'SIGTERM');
-                }
-                catch { /* Already stopped. */ }
-            }
-        }
-        throw error;
+    };
+    return executePlan();
+}
+function plan_requireMachineConnectionWorkspace(plan) {
+    if (hasBrokeredWorkloadIdentity() && (!plan.workspace?.trim() || plan.workspace_source !== 'machine-connection')) {
+        throw new Error('The BoringCache CLI plan did not resolve the Machine connection workspace. Update the CLI and runner supervisor to versions that support the approved binding workspace.');
     }
 }
-function restoreWorkloadIdentity() {
-    const file = getActionState('ci-broker-file');
-    if (file)
-        useBroker(file);
+function noArchiveEntries() {
+    return {
+        entries: '',
+        profiles: [],
+        envVars: {},
+        verificationTags: [],
+    };
 }
-async function checkWorkloadIdentity() {
-    if (!getActionState('ci-broker-file'))
-        return;
-    try {
-        // Validate the live session without replacing the saved publication plan.
-        const status = await setup_execBoringCache(['ci', 'trust', '--request', 'restore', '--json'], { silent: true });
-        if (status !== 0)
-            throw new WorkloadIdentityError('The session check failed.');
+async function buildArchiveEntries(inputs) {
+    const cacheProfiles = plan_cacheProfileNames(inputs.cacheProfiles);
+    if (cacheProfiles.length === 0) {
+        return noArchiveEntries();
     }
-    catch {
-        throw new WorkloadIdentityError('The Machine connection is unavailable or expired. Cache access has stopped without falling back to a static credential. Rerun the job after restoring the connection.');
+    const plan = await runDryRunPlan(inputs.workingDirectory, cacheProfiles, inputs);
+    plan_requireMachineConnectionWorkspace(plan);
+    const firstEntry = plan.archive_entries?.[0];
+    const cacheTagPrefix = firstEntry?.resolved_tag || firstEntry?.tag;
+    const verificationTags = requireCliVerificationTags(plan.verification_tags, 'archive');
+    if (plan.tag_path_pairs.length > 0 && verificationTags.length === 0) {
+        throw new Error('The selected BoringCache CLI returned archive entries without exact verification tags.');
+    }
+    if (plan.tag_path_pairs.length > 0
+        && !['restore', 'save'].every((phase) => plan.archive_phases?.includes(phase))) {
+        throw new Error('The selected BoringCache CLI does not run archive restore and save phases. '
+            + 'Remove the cli-version pin or select a CLI release that supports `boringcache run --phase`.');
+    }
+    return {
+        entries: plan.tag_path_pairs.join('\n'),
+        profiles: cacheProfiles,
+        envVars: plan.env_vars,
+        cacheTagPrefix,
+        workspace: plan.workspace,
+        verificationTags,
+    };
+}
+function validateOneInputs(modeSpec, archiveEntries) {
+    if (modeSpec.resolved === 'archive' && !archiveEntries) {
+        throw new Error('Archive mode requires cache-profiles from the committed .boringcache.toml plan.');
+    }
+    if (modeSpec.resolved !== 'archive' && archiveEntries) {
+        throw new Error(`cache-profiles belongs to mode=archive; use a separate archive Action step before mode=${modeSpec.resolved}.`);
     }
 }
-async function stopWorkloadIdentity() {
-    const directory = getActionState('ci-session-directory');
-    if (!directory)
-        return;
-    external_fs_namespaceObject.rmSync(external_path_namespaceObject.join(directory, 'keepalive'), { force: true });
-    const file = getActionState('ci-broker-file');
-    const deadline = Date.now() + STOP_TIMEOUT_MS;
-    while (file && external_fs_namespaceObject.existsSync(file)) {
-        if (Date.now() >= deadline) {
-            throw new WorkloadIdentityError('The Machine connection did not stop within 60 seconds.');
-        }
-        await (0,promises_namespaceObject.setTimeout)(POLL_MS);
+async function buildPlan(inputs) {
+    const modeSpec = resolveModeSpec(inputs.mode);
+    const adapterSelectsProfiles = modeSelectsAdapterProfiles(modeSpec.resolved);
+    const adapterProfiles = adapterSelectsProfiles ? plan_cacheProfileNames(inputs.cacheProfiles) : [];
+    const archiveEntries = adapterSelectsProfiles ? noArchiveEntries() : await buildArchiveEntries(inputs);
+    validateOneInputs(modeSpec, archiveEntries.entries);
+    const workspace = archiveEntries.workspace || '';
+    if (!workspace && modeSpec.resolved === 'archive') {
+        throw new Error('The BoringCache CLI plan did not resolve a workspace. Set workspace in .boringcache.toml.');
     }
-    external_fs_namespaceObject.rmSync(directory, { recursive: true, force: true });
-    lifecycle_state_saveActionState('ci-session-directory', '');
-    if (process.env[BROKER_FILE_ENV] === file) {
-        delete process.env[BROKER_FILE_ENV];
-        exportVariable(BROKER_FILE_ENV, '');
+    const cacheTagPrefix = getCacheTagPrefix(archiveEntries.cacheTagPrefix);
+    return {
+        workspace,
+        workingDirectory: inputs.workingDirectory,
+        mode: modeSpec.resolved,
+        modeSpec,
+        cacheTagPrefix,
+        envVars: archiveEntries.envVars,
+        archiveEntries: archiveEntries.entries,
+        archiveProfiles: archiveEntries.profiles,
+        archiveVerificationTags: archiveEntries.verificationTags,
+        adapterProfiles,
+    };
+}
+function getCacheTagPrefix(resolvedArchivePrefix) {
+    if (resolvedArchivePrefix?.trim()) {
+        return resolvedArchivePrefix.trim();
+    }
+    return 'one';
+}
+async function applyCliPlanEnv(plan) {
+    for (const [key, value] of Object.entries(plan.envVars)) {
+        core.exportVariable(key, value);
     }
 }
 
@@ -109478,9 +109444,10 @@ function normalizeMode(value) {
         case 'sccache':
         case 'turbo':
         case 'xcode':
+        case 'ci':
             return normalized;
         default:
-            throw new Error(`Unsupported mode "${value}". Expected archive, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
+            throw new Error(`Unsupported mode "${value}". Expected archive, ci, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
     }
 }
 function modes_resolveModeSpec(mode) {
@@ -109689,7 +109656,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.53.1',
+        cliVersion: getInput('cli-version') || 'v1.54.0',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -109710,198 +109677,6 @@ function getInputs() {
         lookupOnly: getBooleanInput('lookup-only'),
         verbose: resolvedDiagnostics.includeLogs,
     };
-}
-
-;// CONCATENATED MODULE: ./dist/core/plan.js
-
-
-
-
-
-
-function splitEntriesInput(entries) {
-    const values = [];
-    let current = '';
-    for (let index = 0; index < entries.length; index += 1) {
-        const character = entries[index];
-        if (character === '\\' && entries[index + 1] === ',') {
-            current += ',';
-            index += 1;
-        }
-        else if (character === ',' || character === '\n') {
-            values.push(current);
-            current = '';
-        }
-        else if (character !== '\r') {
-            current += character;
-        }
-    }
-    values.push(current);
-    return values.filter((entry) => entry.trim());
-}
-function cacheProfileNames(input) {
-    return splitEntriesInput(input).map((entry) => entry.trim());
-}
-function plan_cacheProfileArgs(profiles) {
-    return profiles.flatMap((profile) => ['--profile', profile]);
-}
-function parseCliVersion(version) {
-    const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
-    if (!match) {
-        return null;
-    }
-    return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-async function resolveCliCapabilityVersion(version) {
-    const requestedVersion = version.trim();
-    if (requestedVersion.toLowerCase() === 'skip' || parseCliVersion(requestedVersion)) {
-        return requestedVersion;
-    }
-    let stdout = '';
-    let stderr = '';
-    const exitCode = await setup_execBoringCache(['--version'], {
-        ignoreReturnCode: true,
-        silent: true,
-        listeners: {
-            stdout: (data) => {
-                stdout += data.toString();
-            },
-            stderr: (data) => {
-                stderr += data.toString();
-            },
-        },
-    });
-    const output = `${stdout}\n${stderr}`;
-    const match = output.match(/\bboringcache\s+v?(\d+\.\d+\.\d+(?:[-+][^\s]+)?)/i);
-    if (exitCode !== 0 || !match) {
-        throw new Error(`Unable to determine installed BoringCache CLI capabilities for cli-version '${requestedVersion || '(empty)'}'. `
-            + `Expected 'boringcache --version' to report a semantic version, but it exited ${exitCode}`
-            + `${output.trim() ? `: ${output.trim()}` : '.'}`);
-    }
-    return match[1];
-}
-function archiveRunArgs(profiles, policy) {
-    const args = ['run', ...plan_cacheProfileArgs(profiles)];
-    if (policy.stage) {
-        args.push('--stage');
-    }
-    else {
-        args.push(policy.readOnly ? '--read-only' : '--write');
-    }
-    return args;
-}
-async function runDryRunPlan(workingDirectory, profiles, policy) {
-    const executePlan = async () => {
-        const args = [...archiveRunArgs(profiles, policy), '--dry-run', '--json'];
-        let stdout = '';
-        let stderr = '';
-        const exitCode = await exec.exec('boringcache', args, {
-            cwd: workingDirectory,
-            ignoreReturnCode: true,
-            silent: true,
-            listeners: {
-                stdout: (data) => {
-                    stdout += data.toString();
-                },
-                stderr: (data) => {
-                    stderr += data.toString();
-                },
-            },
-        });
-        if (exitCode !== 0) {
-            throw new Error(stderr.trim() || stdout.trim() || `boringcache run --dry-run --json exited with code ${exitCode}`);
-        }
-        try {
-            return JSON.parse(stdout);
-        }
-        catch (error) {
-            throw new Error(`Failed to parse boringcache dry-run JSON: ${error instanceof Error ? error.message : String(error)}`);
-        }
-    };
-    return executePlan();
-}
-function plan_requireMachineConnectionWorkspace(plan) {
-    if (hasBrokeredWorkloadIdentity() && (!plan.workspace?.trim() || plan.workspace_source !== 'machine-connection')) {
-        throw new Error('The BoringCache CLI plan did not resolve the Machine connection workspace. Update the CLI and runner supervisor to versions that support the approved binding workspace.');
-    }
-}
-function noArchiveEntries() {
-    return {
-        entries: '',
-        profiles: [],
-        envVars: {},
-        verificationTags: [],
-    };
-}
-async function buildArchiveEntries(inputs) {
-    const cacheProfiles = cacheProfileNames(inputs.cacheProfiles);
-    if (cacheProfiles.length === 0) {
-        return noArchiveEntries();
-    }
-    const plan = await runDryRunPlan(inputs.workingDirectory, cacheProfiles, inputs);
-    plan_requireMachineConnectionWorkspace(plan);
-    const firstEntry = plan.archive_entries?.[0];
-    const cacheTagPrefix = firstEntry?.resolved_tag || firstEntry?.tag;
-    const verificationTags = requireCliVerificationTags(plan.verification_tags, 'archive');
-    if (plan.tag_path_pairs.length > 0 && verificationTags.length === 0) {
-        throw new Error('The selected BoringCache CLI returned archive entries without exact verification tags.');
-    }
-    if (plan.tag_path_pairs.length > 0
-        && !['restore', 'save'].every((phase) => plan.archive_phases?.includes(phase))) {
-        throw new Error('The selected BoringCache CLI does not run archive restore and save phases. '
-            + 'Remove the cli-version pin or select a CLI release that supports `boringcache run --phase`.');
-    }
-    return {
-        entries: plan.tag_path_pairs.join('\n'),
-        profiles: cacheProfiles,
-        envVars: plan.env_vars,
-        cacheTagPrefix,
-        workspace: plan.workspace,
-        verificationTags,
-    };
-}
-function validateOneInputs(modeSpec, archiveEntries) {
-    if (modeSpec.resolved === 'archive' && !archiveEntries) {
-        throw new Error('Archive mode requires cache-profiles from the committed .boringcache.toml plan.');
-    }
-    if (modeSpec.resolved !== 'archive' && archiveEntries) {
-        throw new Error(`cache-profiles belongs to mode=archive; use a separate archive Action step before mode=${modeSpec.resolved}.`);
-    }
-}
-async function buildPlan(inputs) {
-    const modeSpec = resolveModeSpec(inputs.mode);
-    const adapterSelectsProfiles = modeSelectsAdapterProfiles(modeSpec.resolved);
-    const adapterProfiles = adapterSelectsProfiles ? cacheProfileNames(inputs.cacheProfiles) : [];
-    const archiveEntries = adapterSelectsProfiles ? noArchiveEntries() : await buildArchiveEntries(inputs);
-    validateOneInputs(modeSpec, archiveEntries.entries);
-    const workspace = archiveEntries.workspace || '';
-    if (!workspace && modeSpec.resolved === 'archive') {
-        throw new Error('The BoringCache CLI plan did not resolve a workspace. Set workspace in .boringcache.toml.');
-    }
-    const cacheTagPrefix = getCacheTagPrefix(archiveEntries.cacheTagPrefix);
-    return {
-        workspace,
-        workingDirectory: inputs.workingDirectory,
-        mode: modeSpec.resolved,
-        modeSpec,
-        cacheTagPrefix,
-        envVars: archiveEntries.envVars,
-        archiveEntries: archiveEntries.entries,
-        archiveProfiles: archiveEntries.profiles,
-        archiveVerificationTags: archiveEntries.verificationTags,
-        adapterProfiles,
-    };
-}
-function getCacheTagPrefix(resolvedArchivePrefix) {
-    if (resolvedArchivePrefix?.trim()) {
-        return resolvedArchivePrefix.trim();
-    }
-    return 'one';
-}
-async function applyCliPlanEnv(plan) {
-    for (const [key, value] of Object.entries(plan.envVars)) {
-        core.exportVariable(key, value);
-    }
 }
 
 ;// CONCATENATED MODULE: ./dist/core/evidence.js
@@ -110270,6 +110045,309 @@ function utils_resolveTrustDecision(requested) {
 
 
 
+
+;// CONCATENATED MODULE: ./dist/modes/ci.js
+
+
+
+
+
+
+const stopVariable = 'BORINGCACHE_CI_STOP_FILE';
+async function stopHostedJob(stop = getActionState('ci-stop-file')) {
+    if (!stop)
+        return;
+    // Managed stop waits for the CLI to drain before the workload broker exits.
+    await setup_execBoringCache(['ci', 'stop'], {
+        env: { ...process.env, [stopVariable]: stop },
+    });
+}
+async function startHostedJob(inputs) {
+    if (inputs.lookupOnly || inputs.failOnCacheMiss || inputs.proxyPort || inputs.gradleHome) {
+        throw new Error('Use a dedicated cache mode for lookup-only, fail-on-cache-miss, proxy-port or gradle-home.');
+    }
+    const args = ['ci', 'start', '--workspace-root', inputs.workingDirectory, ...cacheProfileArgs(cacheProfileNames(inputs.cacheProfiles))];
+    if (inputs.readOnly)
+        args.push('--read-only');
+    // Isolate the CLI's command files so a disabled start cannot adopt another
+    // step's stop handle. The CLI owns all tool settings and path selection.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boringcache-one-ci-'));
+    const envFile = path.join(dir, 'env');
+    const pathFile = path.join(dir, 'path');
+    let stop = '';
+    try {
+        fs.writeFileSync(envFile, '');
+        fs.writeFileSync(pathFile, '');
+        let settings = [];
+        try {
+            await execBoringCache(args, {
+                cwd: inputs.workingDirectory,
+                env: { ...process.env, GITHUB_ENV: envFile, GITHUB_PATH: pathFile },
+            });
+        }
+        finally {
+            settings = fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean);
+            stop = settings.find(line => line.startsWith(stopVariable + '='))?.slice(stopVariable.length + 1) || '';
+        }
+        const bin = fs.readFileSync(pathFile, 'utf8').trim();
+        if (!stop || !bin)
+            throw new Error('Hosted caching is unavailable. Check the workspace, credentials and CLI support for ci start.');
+        for (const line of settings) {
+            const offset = line.indexOf('=');
+            const name = line.slice(0, offset);
+            if (name !== stopVariable)
+                core.exportVariable(name, line.slice(offset + 1));
+        }
+        core.addPath(bin);
+        saveActionState('ci-stop-file', stop);
+        saveActionState('ci-strict', String(inputs.failOnCacheError));
+        saveActionState('resolved-mode', 'ci');
+        return true;
+    }
+    catch (error) {
+        if (stop) {
+            try {
+                await stopHostedJob(stop);
+            }
+            catch {
+                core.warning('Could not stop the incomplete hosted cache session.');
+            }
+        }
+        if (inputs.failOnCacheError)
+            throw error;
+        core.warning('Hosted caching did not start. Check the workspace, credentials and CLI support for ci start. The job will continue without caching.');
+        return false;
+    }
+    finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+;// CONCATENATED MODULE: external "timers/promises"
+const promises_namespaceObject = require("timers/promises");
+;// CONCATENATED MODULE: ./dist/core/workload-identity.js
+
+
+
+
+
+
+
+
+
+
+
+const BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
+const TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_SIGSTORE';
+const BORINGBUILD_TRUST_PROVIDER_ENV = 'BORINGCACHE_TRUST_PROVIDER_BORINGBUILD_OIDC';
+const TRUST_POLICY_SHA256_ENV = 'BORINGCACHE_TRUST_POLICY_SHA256';
+const START_TIMEOUT_MS = 90_000;
+const STOP_TIMEOUT_MS = 60_000;
+const POLL_MS = 100;
+// GitHub owns the interval between main and post. The CLI owns authentication
+// and renews its session while this credential-free child waits for post-save.
+const KEEP_SESSION = (/* unused pure expression or super */ null && (`
+const fs = require('fs');
+const path = require('path');
+const directory = process.argv[1];
+const brokerFile = process.env.BORINGCACHE_CI_BROKER_FILE;
+if (!brokerFile) process.exit(1);
+const ready = path.join(directory, 'ready');
+fs.writeFileSync(ready + '.tmp', brokerFile, { mode: 0o600 });
+fs.renameSync(ready + '.tmp', ready);
+const timer = setInterval(() => {
+  if (!fs.existsSync(path.join(directory, 'keepalive'))) clearInterval(timer);
+}, 100);
+`));
+class WorkloadIdentityError extends Error {
+}
+// The Machine connection could not start. Callers apply fail-on-cache-error;
+// configuration errors keep the base class and always fail.
+class WorkloadSessionStartError extends (/* unused pure expression or super */ null && (WorkloadIdentityError)) {
+}
+const WORKLOAD_CREDENTIAL_ENV = [
+    'BORINGCACHE_RESTORE_TOKEN', 'BORINGCACHE_STAGE_TOKEN', 'BORINGCACHE_SAVE_TOKEN',
+    'BORINGCACHE_ADMIN_TOKEN', 'BORINGCACHE_API_TOKEN', 'BORINGCACHE_TOKEN',
+    'BORINGCACHE_TOKEN_FILE',
+    'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+    'CIRCLE_OIDC_TOKEN', 'CIRCLE_OIDC_TOKEN_V2', 'BORINGCACHE_OIDC_TOKEN',
+];
+function removeWorkloadCredentials() {
+    for (const name of WORKLOAD_CREDENTIAL_ENV) {
+        delete process.env[name];
+    }
+}
+function startupFailure(directory, reason) {
+    const detail = readLogTail(path.join(directory, 'session.log'), 10).join('\n');
+    return new WorkloadSessionStartError(redactEvidenceText(`Unable to start the Machine connection: ${reason}${detail ? `\n${detail}` : ''}`));
+}
+function configureTrustProvider() {
+    for (const [name, environment] of [
+        ['trust-provider', TRUST_PROVIDER_ENV],
+        ['boringbuild-trust-provider', BORINGBUILD_TRUST_PROVIDER_ENV],
+    ]) {
+        const candidates = [
+            path.resolve(__dirname, '..', name, 'index.js'),
+            path.resolve(__dirname, '..', '..', 'dist', name, 'index.js'),
+        ];
+        const provider = candidates.find((candidate) => fs.existsSync(candidate));
+        if (!provider) {
+            throw new WorkloadIdentityError(`The bundled ${name} is missing. Reinstall boringcache/one from an immutable release.`);
+        }
+        const command = JSON.stringify([process.execPath, provider]);
+        process.env[environment] = command;
+        core.exportVariable(environment, command);
+    }
+    const inputPolicyDigest = (core.getInput('trust-policy-sha256') || '').trim();
+    const environmentPolicyDigest = (process.env[TRUST_POLICY_SHA256_ENV] || '').trim();
+    if (inputPolicyDigest && environmentPolicyDigest && inputPolicyDigest !== environmentPolicyDigest) {
+        throw new WorkloadIdentityError('trust-policy-sha256 conflicts with BORINGCACHE_TRUST_POLICY_SHA256 from the runner environment.');
+    }
+    const policyDigest = inputPolicyDigest || environmentPolicyDigest;
+    if (!policyDigest)
+        return;
+    if (!/^sha256:[0-9a-f]{64}$/.test(policyDigest)) {
+        throw new WorkloadIdentityError('trust-policy-sha256 must use sha256 followed by 64 lowercase hexadecimal characters.');
+    }
+    process.env[TRUST_POLICY_SHA256_ENV] = policyDigest;
+    core.exportVariable(TRUST_POLICY_SHA256_ENV, policyDigest);
+}
+function useBroker(file) {
+    process.env[BROKER_FILE_ENV] = file;
+    removeWorkloadCredentials();
+}
+function rememberBroker(file) {
+    saveActionState('ci-broker-file', file);
+    useBroker(file);
+}
+async function startWorkloadIdentity() {
+    configureTrustProvider();
+    if (hasBrokeredWorkloadIdentity()) {
+        rememberBroker(process.env[BROKER_FILE_ENV].trim());
+        return;
+    }
+    // Explicit split credentials select the static path. Once either path is
+    // selected, an authentication failure never switches to the other one.
+    if (hasRestoreToken())
+        return;
+    if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL && !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        return;
+    const directory = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'boringcache-one-session-'));
+    fs.chmodSync(directory, 0o700);
+    saveActionState('ci-session-directory', directory);
+    fs.writeFileSync(path.join(directory, 'keepalive'), '', { mode: 0o600 });
+    const log = fs.openSync(path.join(directory, 'session.log'), 'wx', 0o600);
+    let child;
+    try {
+        child = spawn('boringcache', [
+            'ci', 'run', '--oidc-provider', 'auto', '--',
+            process.execPath, '-e', KEEP_SESSION, directory,
+        ], {
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', 'ignore', log],
+            // Keep RUNNER_TRACKING_ID so GitHub also reaps the supervisor if a
+            // failed or cancelled job skips post-save. Its temp cleanup owns every
+            // file, including the CLI's private broker directory, on that path.
+            env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory },
+        });
+    }
+    finally {
+        fs.closeSync(log);
+    }
+    let spawnError;
+    child.on('error', (error) => { spawnError = error; });
+    child.unref();
+    try {
+        const deadline = Date.now() + START_TIMEOUT_MS;
+        const ready = path.join(directory, 'ready');
+        while (!fs.existsSync(ready)) {
+            if (spawnError || child.exitCode !== null || child.signalCode !== null) {
+                const reason = spawnError?.message || (child.signalCode
+                    ? `CLI stopped by ${child.signalCode}.`
+                    : `CLI exited with code ${child.exitCode}.`);
+                throw startupFailure(directory, reason);
+            }
+            if (Date.now() >= deadline) {
+                throw startupFailure(directory, 'CLI startup timed out.');
+            }
+            await delay(POLL_MS);
+        }
+        const stat = fs.lstatSync(ready);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) {
+            throw new WorkloadIdentityError('The Machine connection returned an invalid startup handle.');
+        }
+        const file = fs.readFileSync(ready, 'utf8');
+        if (!path.isAbsolute(file) || /[\r\n\0]/.test(file)) {
+            throw new WorkloadIdentityError('The Machine connection returned an invalid broker path.');
+        }
+        rememberBroker(file);
+        await checkWorkloadIdentity();
+        core.exportVariable(BROKER_FILE_ENV, file);
+        routineInfo('Machine connection ready. The CLI will renew it through post-save.');
+    }
+    catch (error) {
+        fs.rmSync(path.join(directory, 'keepalive'), { force: true });
+        const deadline = Date.now() + 10_000;
+        while (!spawnError && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+            await delay(POLL_MS);
+        }
+        // Before readiness no other Action can use this process. Retain its child
+        // object instead of persisting a PID that a later step could reuse.
+        if (child.exitCode === null && child.signalCode === null && !spawnError) {
+            if (process.platform === 'win32') {
+                child.kill('SIGTERM');
+            }
+            else if (child.pid) {
+                // The CLI and its broker share this detached process group. Its
+                // separately grouped keeper exits when keepalive is removed above.
+                try {
+                    process.kill(-child.pid, 'SIGTERM');
+                }
+                catch { /* Already stopped. */ }
+            }
+        }
+        throw error;
+    }
+}
+function restoreWorkloadIdentity() {
+    const file = getActionState('ci-broker-file');
+    if (file)
+        useBroker(file);
+}
+async function checkWorkloadIdentity() {
+    if (!getActionState('ci-broker-file'))
+        return;
+    try {
+        // Validate the live session without replacing the saved publication plan.
+        const status = await setup_execBoringCache(['ci', 'trust', '--request', 'restore', '--json'], { silent: true });
+        if (status !== 0)
+            throw new WorkloadIdentityError('The session check failed.');
+    }
+    catch {
+        throw new WorkloadIdentityError('The Machine connection is unavailable or expired. Cache access has stopped without falling back to a static credential. Rerun the job after restoring the connection.');
+    }
+}
+async function stopWorkloadIdentity() {
+    const directory = getActionState('ci-session-directory');
+    if (!directory)
+        return;
+    external_fs_namespaceObject.rmSync(external_path_namespaceObject.join(directory, 'keepalive'), { force: true });
+    const file = getActionState('ci-broker-file');
+    const deadline = Date.now() + STOP_TIMEOUT_MS;
+    while (file && external_fs_namespaceObject.existsSync(file)) {
+        if (Date.now() >= deadline) {
+            throw new WorkloadIdentityError('The Machine connection did not stop within 60 seconds.');
+        }
+        await (0,promises_namespaceObject.setTimeout)(POLL_MS);
+    }
+    external_fs_namespaceObject.rmSync(directory, { recursive: true, force: true });
+    lifecycle_state_saveActionState('ci-session-directory', '');
+    if (process.env[BROKER_FILE_ENV] === file) {
+        delete process.env[BROKER_FILE_ENV];
+        exportVariable(BROKER_FILE_ENV, '');
+    }
+}
 
 ;// CONCATENATED MODULE: ./dist/core/archive-publication.js
 function readOutcomes(value) {
@@ -112293,6 +112371,8 @@ async function runBuildkitSave(_options = {}) { }
 
 async function runModeRestore(plan, inputs) {
     switch (plan.mode) {
+        case 'ci':
+            throw new Error('Hosted jobs use the CLI job lifecycle.');
         case 'artifact':
             throw new Error('Artifact transfers must run through the synchronous Artifact lifecycle.');
         case 'docker':
@@ -112335,6 +112415,7 @@ async function runModeRestore(plan, inputs) {
 }
 async function runModeSave(mode, options = {}) {
     switch (mode) {
+        case 'ci':
         case 'artifact':
             return;
         case 'docker':
@@ -112414,6 +112495,7 @@ async function runModeSave(mode, options = {}) {
 
 
 ;// CONCATENATED MODULE: ./dist/save.js
+
 
 
 
@@ -112521,8 +112603,18 @@ async function run() {
     let diagnostics;
     try {
         restoreWorkloadIdentity();
-        await checkWorkloadIdentity();
         let resolvedMode = getActionState('resolved-mode');
+        if (resolvedMode === 'ci') {
+            strictPostFailure = getActionState('ci-strict') === 'true';
+            await stopHostedJob();
+            writeActionEvidence('post', {
+                phase_status: 'completed',
+                resolved_mode: 'ci',
+                mode_evidence: { stopped: true },
+            });
+            return;
+        }
+        await checkWorkloadIdentity();
         if (!resolvedMode) {
             diagnostics_routineInfo('Post step skipped: the main step did not create a lifecycle plan.');
             return;

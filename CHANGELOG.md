@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.54.0] - 2026-12-15
+
+### Added
+
+- Opt into hosted job caching with `mode: ci` and a CLI that supports
+  `ci start` and `ci stop`. The default mode remains `archive`.
+
+### Changed
+
+- The Action installs BoringCache CLI v1.54.0 by default. Private GitHub merge
+  queue jobs can save to queue-specific tags when enabled on the repository's
+  Machine connection.
 
 ## [1.53.1] - 2026-12-14
 
@@ -506,7 +518,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.53.1...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.54.0...HEAD
+[1.54.0]: https://github.com/boringcache/one/compare/v1.53.1...v1.54.0
 [1.53.1]: https://github.com/boringcache/one/compare/v1.53.0...v1.53.1
 [1.53.0]: https://github.com/boringcache/one/compare/v1.52.1...v1.53.0
 [1.52.1]: https://github.com/boringcache/one/compare/v1.52.0...v1.52.1

@@ -1,3 +1,4 @@
+import { stopHostedJob } from './modes/ci';
 import { routineInfo } from './core/diagnostics';
 import * as core from '@actions/core';
 import { checkWorkloadIdentity, restoreWorkloadIdentity, stopWorkloadIdentity, WorkloadIdentityError, } from './core/workload-identity';
@@ -105,8 +106,18 @@ export async function run() {
     let diagnostics;
     try {
         restoreWorkloadIdentity();
-        await checkWorkloadIdentity();
         let resolvedMode = getActionState('resolved-mode');
+        if (resolvedMode === 'ci') {
+            strictPostFailure = getActionState('ci-strict') === 'true';
+            await stopHostedJob();
+            writeActionEvidence('post', {
+                phase_status: 'completed',
+                resolved_mode: 'ci',
+                mode_evidence: { stopped: true },
+            });
+            return;
+        }
+        await checkWorkloadIdentity();
         if (!resolvedMode) {
             routineInfo('Post step skipped: the main step did not create a lifecycle plan.');
             return;

@@ -22,9 +22,10 @@ export function normalizeMode(value) {
         case 'sccache':
         case 'turbo':
         case 'xcode':
+        case 'ci':
             return normalized;
         default:
-            throw new Error(`Unsupported mode "${value}". Expected archive, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
+            throw new Error(`Unsupported mode "${value}". Expected archive, ci, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
     }
 }
 export function resolveModeSpec(mode) {

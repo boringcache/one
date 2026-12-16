@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { archiveRunArgs } from './core/plan';
+import { startHostedJob } from './modes/ci';
 import { transferArtifact } from './core/artifacts';
 import { removeWorkloadCredentials, startWorkloadIdentity, stopWorkloadIdentity, WorkloadSessionStartError, } from './core/workload-identity';
 import { applyTrustEnvPolicy, applyCliPlanEnv, actionEvidenceProductRefs, actionErrorMessage, buildActionTrustState, buildPlan, cacheUnavailablePhaseSummary, ensureBoringCache, ensureCiRunStartedAt, ensureXcodePlugin, execBoringCache, getActionState, getInputs, loadDiagnosticsConfig, SAVE_ALWAYS_ENVIRONMENT, prepareCandidateReceiptFile, publishCandidateOutputs, readLogTail, resolveCliCapabilityVersion, resolveTrustDecision, restorePhaseSummary, runDiagnosticsGroup, saveActionState, writeActionEvidence, writeActionFailureEvidence, } from './utils';
@@ -136,6 +137,10 @@ export async function run() {
         if (inputs.savePolicy === 'always') {
             core.exportVariable(SAVE_ALWAYS_ENVIRONMENT, 'true');
         }
+        if (inputs.mode === 'ci') {
+            failureOperation = 'ci start';
+            process.chdir(inputs.workingDirectory);
+        }
         if (inputs.artifact) {
             failureOperation = `artifact ${inputs.artifact.command}`;
             process.chdir(inputs.workingDirectory);
@@ -167,7 +172,14 @@ export async function run() {
             }, actionEvidenceProductRefs(inputs.cliVersion));
             return;
         }
-        const trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' ? 'restore' : inputs.trustPolicy);
+        // A pull_request_target job can carry the base branch ref. Ask the CLI
+        // for restore access even if a runner also omitted its run identity.
+        const restoreJob = inputs.mode === 'ci' && (inputs.savePolicy === 'never'
+            || ['pull_request', 'pull_request_target'].includes(process.env.GITHUB_EVENT_NAME || ''));
+        if (inputs.mode === 'ci' && inputs.trustPolicy === 'stage') {
+            throw new Error('Use a dedicated cache mode for staging.');
+        }
+        const trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
         applyTrustEnvPolicy(trustDecision);
         const trustState = buildActionTrustState(trustDecision);
         const effectiveInputs = {
@@ -175,6 +187,23 @@ export async function run() {
             readOnly: trustDecision.resolved === 'restore',
             stage: trustDecision.resolved === 'stage',
         };
+        if (inputs.mode === 'ci') {
+            const started = await startHostedJob(effectiveInputs);
+            writeActionEvidence('restore', {
+                phase_status: 'completed',
+                phase_summary: started ? {
+                    status: 'completed',
+                    headline: 'Hosted job cache started',
+                    detail: 'The CLI will cache supported commands in subsequent steps.',
+                    next_step: '',
+                } : cacheUnavailablePhaseSummary(),
+                mode,
+                working_directory: inputs.workingDirectory,
+                trust_state: trustState,
+                mode_evidence: { started },
+            }, actionEvidenceProductRefs(inputs.cliVersion));
+            return;
+        }
         if (inputs.artifact) {
             if (inputs.artifact.command === 'push' && !trustDecision.write_allowed) {
                 throw new Error(`Artifact upload denied: ${trustDecision.detail}`);
