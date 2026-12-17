@@ -42,11 +42,11 @@ __nccwpck_require__.d(__webpack_exports__, {
   runBoringBuildProvider: () => (/* binding */ runBoringBuildProvider)
 });
 
-;// CONCATENATED MODULE: external "crypto"
+;// external "crypto"
 const external_crypto_namespaceObject = require("crypto");
-;// CONCATENATED MODULE: external "process"
+;// external "process"
 const external_process_namespaceObject = require("process");
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/error.js
+;// ./node_modules/smol-toml/dist/error.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -115,7 +115,7 @@ class TomlError extends Error {
     }
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/primitive.js
+;// ./node_modules/smol-toml/dist/primitive.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -268,7 +268,7 @@ function parseString(ctx) {
     TomlError.x('unfinished string', ctx, startPtr);
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/date.js
+;// ./node_modules/smol-toml/dist/date.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -426,7 +426,7 @@ class TomlDate extends Date {
     }
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/extract.js
+;// ./node_modules/smol-toml/dist/extract.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -721,7 +721,7 @@ function readDate(ctx, str, type, unsafeDelim, errPtr, temporalSuffix) {
     }
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/util.js
+;// ./node_modules/smol-toml/dist/util.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -780,7 +780,7 @@ function skipVoid(ctx, banNewLines, banComments) {
     }
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/struct.js
+;// ./node_modules/smol-toml/dist/struct.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -938,7 +938,7 @@ function parseArray(ctx) {
     TomlError.x('unfinished array', ctx, startPtr);
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/parse.js
+;// ./node_modules/smol-toml/dist/parse.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -1104,7 +1104,7 @@ function parse(toml, options = {}) {
     return res;
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/stringify.js
+;// ./node_modules/smol-toml/dist/stringify.js
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -1325,7 +1325,11 @@ function stringify(obj, { maxDepth = 1000, numbersAsFloat = false, strictTempora
     return str;
 }
 
-;// CONCATENATED MODULE: ./node_modules/smol-toml/dist/index.js
+;// ./node_modules/smol-toml/dist/index.js
+/* unused harmony import specifier */ var dist_parse;
+/* unused harmony import specifier */ var dist_stringify;
+/* unused harmony import specifier */ var dist_TomlDate;
+/* unused harmony import specifier */ var dist_TomlError;
 /*!
  * Copyright (c) Squirrel Chat et al., All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -1359,11 +1363,11 @@ function stringify(obj, { maxDepth = 1000, numbersAsFloat = false, strictTempora
 
 
 /** @deprecated use `import * as ... from 'smol-toml'` instead */
-/* harmony default export */ const dist = ({ parse: parse, stringify: stringify, TomlDate: TomlDate, TomlError: TomlError });
+/* harmony default export */ const dist = ((/* unused pure expression or super */ null && ({ parse: dist_parse, stringify: dist_stringify, TomlDate: dist_TomlDate, TomlError: dist_TomlError })));
 
-;// CONCATENATED MODULE: external "timers/promises"
+;// external "timers/promises"
 const promises_namespaceObject = require("timers/promises");
-;// CONCATENATED MODULE: ./dist/trust-provider-oidc.js
+;// ./dist/trust-provider-oidc.js
 
 const MAX_OIDC_RESPONSE_BYTES = (/* unused pure expression or super */ null && (32 * 1024));
 const OIDC_REQUEST_TIMEOUT_MS = 10_000;
@@ -1492,7 +1496,7 @@ async function githubIdentityToken() {
     }
 }
 
-;// CONCATENATED MODULE: ./dist/boringbuild-trust-provider.js
+;// ./dist/boringbuild-trust-provider.js
 
 
 

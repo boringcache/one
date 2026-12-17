@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.55.0] - 2026-12-17
+
+### Changed
+
+- The Action installs BoringCache CLI v1.55.0 by default. With `mode: ci`,
+  the CLI detects dependency stores from project files and keeps tool caches
+  active when later steps change PATH. The default mode remains `archive`.
+
 ## [1.54.0] - 2026-12-15
 
 ### Added
@@ -518,7 +526,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.54.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.55.0...HEAD
+[1.55.0]: https://github.com/boringcache/one/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/boringcache/one/compare/v1.53.1...v1.54.0
 [1.53.1]: https://github.com/boringcache/one/compare/v1.53.0...v1.53.1
 [1.53.0]: https://github.com/boringcache/one/compare/v1.52.1...v1.53.0
