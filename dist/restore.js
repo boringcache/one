@@ -3,6 +3,7 @@ import * as core from '@actions/core';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { hasBrokeredWorkloadIdentity } from './core/auth';
 import { archiveRunArgs } from './core/plan';
 import { startHostedJob } from './modes/ci';
 import { transferArtifact } from './core/artifacts';
@@ -174,12 +175,18 @@ export async function run() {
         }
         // A pull_request_target job can carry the base branch ref. Ask the CLI
         // for restore access even if a runner also omitted its run identity.
-        const restoreJob = inputs.mode === 'ci' && (inputs.savePolicy === 'never'
-            || ['pull_request', 'pull_request_target'].includes(process.env.GITHUB_EVENT_NAME || ''));
+        const pullRequest = inputs.mode === 'ci' && process.env.GITHUB_EVENT_NAME === 'pull_request';
+        const restoreJob = inputs.mode === 'ci' && (inputs.savePolicy === 'never' || process.env.GITHUB_EVENT_NAME === 'pull_request_target'
+            || (pullRequest && !hasBrokeredWorkloadIdentity()));
         if (inputs.mode === 'ci' && inputs.trustPolicy === 'stage') {
             throw new Error('Use a dedicated cache mode for staging.');
         }
-        const trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
+        let trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
+        const expectedScope = { pull_request: 'pr-', push: 'branch-', merge_group: 'queue-' }[process.env.GITHUB_EVENT_NAME || ''];
+        if (inputs.mode === 'ci' && trustDecision.write_allowed && ((pullRequest && !trustDecision.cache_scope)
+            || (trustDecision.cache_scope && (!expectedScope || !trustDecision.cache_scope.startsWith(expectedScope))))) {
+            trustDecision = await resolveTrustDecision('restore');
+        }
         applyTrustEnvPolicy(trustDecision);
         const trustState = buildActionTrustState(trustDecision);
         const effectiveInputs = {

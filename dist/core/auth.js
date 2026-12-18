@@ -1,3 +1,5 @@
+// Only pass this feature hint to the CLI processes that negotiate scoped cache access.
+export const scopedCacheSupport = { BORINGCACHE_ACTION_CACHE_SCOPES: '1' };
 const CI_BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
 export function getAuthTokens() {
     const saveToken = process.env.BORINGCACHE_SAVE_TOKEN || undefined;

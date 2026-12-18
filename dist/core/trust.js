@@ -1,3 +1,4 @@
+import { scopedCacheSupport } from './auth';
 const TRUST_POLICIES = ['auto', 'restore', 'stage', 'publish'];
 const MINIMUM_TRUST_CLI_VERSION = 'v1.19.4';
 const RESTORE_TOKEN_ENV = 'BORINGCACHE_RESTORE_TOKEN';
@@ -98,6 +99,7 @@ async function requestCliTrustDecision(requested, runCli) {
     let exitCode;
     try {
         exitCode = await runCli(['ci', 'trust', '--request', requested, '--json'], {
+            env: { ...process.env, ...scopedCacheSupport },
             ignoreReturnCode: true,
             silent: true,
             listeners: {
@@ -147,7 +149,12 @@ function validateTrustDecision(value, requested, forcedSource) {
     const artifactUpload = decision.artifact_upload === undefined
         ? (writeAllowed ? 'workspace' : 'none')
         : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
-    if ((artifactUpload === 'workspace') !== writeAllowed) {
+    const cacheScope = decision.cache_scope;
+    if (cacheScope !== undefined && (typeof cacheScope !== 'string'
+        || !/^(pr|branch|queue)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
+        throw new Error('An isolated cache decision requires a valid scope and cannot publish Artifacts.');
+    }
+    if ((artifactUpload === 'workspace') !== (writeAllowed && cacheScope === undefined)) {
         throw new Error(`Trust decision artifact_upload=${artifactUpload} contradicts write_allowed=${writeAllowed}`);
     }
     if (artifactUpload === 'run' && (actualRequested === 'stage' || actualRequested === 'publish')) {
@@ -209,6 +216,7 @@ function validateTrustDecision(value, requested, forcedSource) {
         reason,
         write_allowed: writeAllowed,
         artifact_upload: artifactUpload,
+        ...(cacheScope === undefined ? {} : { cache_scope: cacheScope }),
         detail: stringField(decision, 'detail'),
         next_step: stringField(decision, 'next_step'),
         context: {

@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { setTimeout as delay } from 'timers/promises';
-import { hasBrokeredWorkloadIdentity, hasRestoreToken } from './auth';
+import { hasBrokeredWorkloadIdentity, hasRestoreToken, scopedCacheSupport } from './auth';
 import { getActionState, saveActionState } from './lifecycle-state';
 import { execBoringCache } from './setup';
 const BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
@@ -121,7 +121,7 @@ export async function startWorkloadIdentity() {
             // Keep RUNNER_TRACKING_ID so GitHub also reaps the supervisor if a
             // failed or cancelled job skips post-save. Its temp cleanup owns every
             // file, including the CLI's private broker directory, on that path.
-            env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory },
+            env: { ...process.env, ...scopedCacheSupport, TMPDIR: directory, TMP: directory, TEMP: directory },
         });
     }
     finally {

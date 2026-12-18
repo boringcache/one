@@ -103667,6 +103667,8 @@ async function applyCliPlanEnv(plan) {
 }
 
 ;// ./dist/core/auth.js
+// Only pass this feature hint to the CLI processes that negotiate scoped cache access.
+const scopedCacheSupport = { BORINGCACHE_ACTION_CACHE_SCOPES: '1' };
 const CI_BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
 function getAuthTokens() {
     const saveToken = process.env.BORINGCACHE_SAVE_TOKEN || undefined;
@@ -109447,6 +109449,7 @@ async function startGhaAdapter(options) {
 }
 
 ;// ./dist/core/trust.js
+
 const TRUST_POLICIES = ['auto', 'restore', 'stage', 'publish'];
 const MINIMUM_TRUST_CLI_VERSION = 'v1.19.4';
 const RESTORE_TOKEN_ENV = 'BORINGCACHE_RESTORE_TOKEN';
@@ -109547,6 +109550,7 @@ async function requestCliTrustDecision(requested, runCli) {
     let exitCode;
     try {
         exitCode = await runCli(['ci', 'trust', '--request', requested, '--json'], {
+            env: { ...process.env, ...scopedCacheSupport },
             ignoreReturnCode: true,
             silent: true,
             listeners: {
@@ -109596,7 +109600,12 @@ function validateTrustDecision(value, requested, forcedSource) {
     const artifactUpload = decision.artifact_upload === undefined
         ? (writeAllowed ? 'workspace' : 'none')
         : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
-    if ((artifactUpload === 'workspace') !== writeAllowed) {
+    const cacheScope = decision.cache_scope;
+    if (cacheScope !== undefined && (typeof cacheScope !== 'string'
+        || !/^(pr|branch|queue)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
+        throw new Error('An isolated cache decision requires a valid scope and cannot publish Artifacts.');
+    }
+    if ((artifactUpload === 'workspace') !== (writeAllowed && cacheScope === undefined)) {
         throw new Error(`Trust decision artifact_upload=${artifactUpload} contradicts write_allowed=${writeAllowed}`);
     }
     if (artifactUpload === 'run' && (actualRequested === 'stage' || actualRequested === 'publish')) {
@@ -109658,6 +109667,7 @@ function validateTrustDecision(value, requested, forcedSource) {
         reason,
         write_allowed: writeAllowed,
         artifact_upload: artifactUpload,
+        ...(cacheScope === undefined ? {} : { cache_scope: cacheScope }),
         detail: stringField(decision, 'detail'),
         next_step: stringField(decision, 'next_step'),
         context: {
@@ -110114,7 +110124,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.55.1',
+        cliVersion: getInput('cli-version') || 'v1.56.0',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -110604,6 +110614,7 @@ const promises_namespaceObject = require("timers/promises");
 /* unused harmony import specifier */ var workload_identity_delay;
 /* unused harmony import specifier */ var workload_identity_hasBrokeredWorkloadIdentity;
 /* unused harmony import specifier */ var workload_identity_hasRestoreToken;
+/* unused harmony import specifier */ var workload_identity_scopedCacheSupport;
 /* unused harmony import specifier */ var workload_identity_saveActionState;
 
 
@@ -110728,7 +110739,7 @@ async function startWorkloadIdentity() {
             // Keep RUNNER_TRACKING_ID so GitHub also reaps the supervisor if a
             // failed or cancelled job skips post-save. Its temp cleanup owns every
             // file, including the CLI's private broker directory, on that path.
-            env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory },
+            env: { ...process.env, ...workload_identity_scopedCacheSupport, TMPDIR: directory, TMP: directory, TEMP: directory },
         });
     }
     finally {
