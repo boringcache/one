@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.56.1] - 2026-12-18
+
+### Fixed
+
+- One installs CLI v1.56.1 by default so Windows jobs using `mode: ci` can continue after the cache starts.
+
 ## [1.56.0] - 2026-12-18
 
 ### Changed
@@ -550,7 +556,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.56.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.56.1...HEAD
+[1.56.1]: https://github.com/boringcache/one/compare/v1.56.0...v1.56.1
 [1.56.0]: https://github.com/boringcache/one/compare/v1.55.1...v1.56.0
 [1.55.1]: https://github.com/boringcache/one/compare/v1.55.0...v1.55.1
 [1.55.0]: https://github.com/boringcache/one/compare/v1.54.0...v1.55.0
