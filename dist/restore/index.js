@@ -109504,6 +109504,7 @@ const TRUST_REASONS = [
     'missing_save_token',
 ];
 const RESOLVED_POLICIES = ['restore', 'stage', 'publish'];
+const ARTIFACT_UPLOAD_SCOPES = ['workspace', 'run', 'none'];
 const PROMOTABLE_TOKEN_ENV = new Set([RESTORE_TOKEN_ENV, STAGE_TOKEN_ENV, SAVE_TOKEN_ENV]);
 const REVOCABLE_ENV = new Set([
     ...RETIRED_AMBIENT_ENV,
@@ -109625,6 +109626,15 @@ function validateTrustDecision(value, requested, forcedSource) {
     if (writeAllowed !== (resolved !== 'restore')) {
         throw new Error(`Trust decision write_allowed contradicts resolved=${resolved}`);
     }
+    const artifactUpload = decision.artifact_upload === undefined
+        ? (writeAllowed ? 'workspace' : 'none')
+        : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
+    if ((artifactUpload === 'workspace') !== writeAllowed) {
+        throw new Error(`Trust decision artifact_upload=${artifactUpload} contradicts write_allowed=${writeAllowed}`);
+    }
+    if (artifactUpload === 'run' && (actualRequested === 'stage' || actualRequested === 'publish')) {
+        throw new Error(`Trust decision may not turn a refused ${actualRequested} request into run-scoped Artifact uploads`);
+    }
     if (actualRequested === 'restore' && resolved !== 'restore') {
         throw new Error('Trust decision may not turn a restore request into a write decision');
     }
@@ -109680,6 +109690,7 @@ function validateTrustDecision(value, requested, forcedSource) {
         status,
         reason,
         write_allowed: writeAllowed,
+        artifact_upload: artifactUpload,
         detail: stringField(decision, 'detail'),
         next_step: stringField(decision, 'next_step'),
         context: {
@@ -110043,16 +110054,23 @@ async function transferArtifact(inputs) {
     if (inputs.command === 'pull' && (typeof result.destination !== 'string' || !result.destination)) {
         throw new Error('Artifact pull did not return its completed destination.');
     }
+    const scope = receipt.write_scope === 'run' || receipt.write_scope === 'workspace' ? receipt.write_scope : undefined;
     setOutput('artifact-id', receipt.id);
     setOutput('artifact-digest', receipt.content_digest);
+    if (scope)
+        setOutput('artifact-scope', scope);
     if (inputs.command === 'pull')
         setOutput('artifact-download-path', external_path_namespaceObject.resolve(result.destination));
     info(`Artifact ${receipt.id} ${inputs.command === 'push' ? 'uploaded' : 'downloaded'}.`);
+    if (inputs.command === 'push' && scope === 'run') {
+        core_warning(`Artifact ${receipt.id} can be read only by jobs in this workflow run, because this job is restore-only.`);
+    }
     return {
         operation: inputs.command,
         artifact_id: receipt.id,
         artifact_digest: receipt.content_digest,
         artifact_status: receipt.status,
+        ...(scope ? { artifact_scope: scope } : {}),
         ...(inputs.command === 'pull' ? { destination: external_path_namespaceObject.resolve(result.destination) } : {}),
     };
 }
@@ -110082,7 +110100,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.55.0',
+        cliVersion: getInput('cli-version') || 'v1.55.1',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -113106,7 +113124,7 @@ async function run() {
                 || inputs.cliVersion;
         }
         const mode = inputs.mode.trim().toLowerCase();
-        if (mode === 'xcode') {
+        if (mode === 'xcode' || (mode === 'ci' && process.platform === 'darwin' && inputs.cliVersion.toLowerCase() !== 'skip')) {
             await ensureXcodePlugin(installedCliVersion);
         }
         if (!await startWorkloadSession(inputs)) {
@@ -113156,7 +113174,7 @@ async function run() {
             return;
         }
         if (inputs.artifact) {
-            if (inputs.artifact.command === 'push' && !trustDecision.write_allowed) {
+            if (inputs.artifact.command === 'push' && trustDecision.artifact_upload === 'none') {
                 throw new Error(`Artifact upload denied: ${trustDecision.detail}`);
             }
             saveActionState('resolved-mode', 'artifact');

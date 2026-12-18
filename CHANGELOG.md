@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.55.1] - 2026-12-17
+
+### Changed
+
+- On macOS, `mode: ci` installs the matching Xcode cache plugin when the
+  Action installs the CLI. With `cli-version: skip`, you supply both files.
+
+- `mode: artifact` with `artifact-command: push` works in restore-only jobs
+  that use a Machine connection, such as pull requests under `trust-policy:
+  auto`. The Artifact is readable only by jobs in the same workflow run, the
+  step warns, and the new `artifact-scope` output is `run`. Uploads with scoped
+  tokens and after a refused `stage` or `publish` request still fail. A CLI
+  that does not report `artifact_upload` keeps the earlier rule.
+
 ## [1.55.0] - 2026-12-17
 
 ### Changed
@@ -526,7 +541,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.55.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.55.1...HEAD
+[1.55.1]: https://github.com/boringcache/one/compare/v1.55.0...v1.55.1
 [1.55.0]: https://github.com/boringcache/one/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/boringcache/one/compare/v1.53.1...v1.54.0
 [1.53.1]: https://github.com/boringcache/one/compare/v1.53.0...v1.53.1

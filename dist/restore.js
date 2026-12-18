@@ -155,7 +155,7 @@ export async function run() {
                 || inputs.cliVersion;
         }
         const mode = inputs.mode.trim().toLowerCase();
-        if (mode === 'xcode') {
+        if (mode === 'xcode' || (mode === 'ci' && process.platform === 'darwin' && inputs.cliVersion.toLowerCase() !== 'skip')) {
             await ensureXcodePlugin(installedCliVersion);
         }
         if (!await startWorkloadSession(inputs)) {
@@ -205,7 +205,7 @@ export async function run() {
             return;
         }
         if (inputs.artifact) {
-            if (inputs.artifact.command === 'push' && !trustDecision.write_allowed) {
+            if (inputs.artifact.command === 'push' && trustDecision.artifact_upload === 'none') {
                 throw new Error(`Artifact upload denied: ${trustDecision.detail}`);
             }
             saveActionState('resolved-mode', 'artifact');

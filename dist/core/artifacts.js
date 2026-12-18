@@ -150,16 +150,23 @@ export async function transferArtifact(inputs) {
     if (inputs.command === 'pull' && (typeof result.destination !== 'string' || !result.destination)) {
         throw new Error('Artifact pull did not return its completed destination.');
     }
+    const scope = receipt.write_scope === 'run' || receipt.write_scope === 'workspace' ? receipt.write_scope : undefined;
     core.setOutput('artifact-id', receipt.id);
     core.setOutput('artifact-digest', receipt.content_digest);
+    if (scope)
+        core.setOutput('artifact-scope', scope);
     if (inputs.command === 'pull')
         core.setOutput('artifact-download-path', path.resolve(result.destination));
     core.info(`Artifact ${receipt.id} ${inputs.command === 'push' ? 'uploaded' : 'downloaded'}.`);
+    if (inputs.command === 'push' && scope === 'run') {
+        core.warning(`Artifact ${receipt.id} can be read only by jobs in this workflow run, because this job is restore-only.`);
+    }
     return {
         operation: inputs.command,
         artifact_id: receipt.id,
         artifact_digest: receipt.content_digest,
         artifact_status: receipt.status,
+        ...(scope ? { artifact_scope: scope } : {}),
         ...(inputs.command === 'pull' ? { destination: path.resolve(result.destination) } : {}),
     };
 }

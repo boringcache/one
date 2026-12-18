@@ -22,6 +22,7 @@ const TRUST_REASONS = [
     'missing_save_token',
 ];
 const RESOLVED_POLICIES = ['restore', 'stage', 'publish'];
+const ARTIFACT_UPLOAD_SCOPES = ['workspace', 'run', 'none'];
 const PROMOTABLE_TOKEN_ENV = new Set([RESTORE_TOKEN_ENV, STAGE_TOKEN_ENV, SAVE_TOKEN_ENV]);
 const REVOCABLE_ENV = new Set([
     ...RETIRED_AMBIENT_ENV,
@@ -143,6 +144,15 @@ function validateTrustDecision(value, requested, forcedSource) {
     if (writeAllowed !== (resolved !== 'restore')) {
         throw new Error(`Trust decision write_allowed contradicts resolved=${resolved}`);
     }
+    const artifactUpload = decision.artifact_upload === undefined
+        ? (writeAllowed ? 'workspace' : 'none')
+        : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
+    if ((artifactUpload === 'workspace') !== writeAllowed) {
+        throw new Error(`Trust decision artifact_upload=${artifactUpload} contradicts write_allowed=${writeAllowed}`);
+    }
+    if (artifactUpload === 'run' && (actualRequested === 'stage' || actualRequested === 'publish')) {
+        throw new Error(`Trust decision may not turn a refused ${actualRequested} request into run-scoped Artifact uploads`);
+    }
     if (actualRequested === 'restore' && resolved !== 'restore') {
         throw new Error('Trust decision may not turn a restore request into a write decision');
     }
@@ -198,6 +208,7 @@ function validateTrustDecision(value, requested, forcedSource) {
         status,
         reason,
         write_allowed: writeAllowed,
+        artifact_upload: artifactUpload,
         detail: stringField(decision, 'detail'),
         next_step: stringField(decision, 'next_step'),
         context: {

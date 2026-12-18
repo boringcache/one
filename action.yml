@@ -4,7 +4,7 @@ author: 'BoringCache'
 inputs:
   cli-version:
     description: 'Version of BoringCache CLI to install (e.g., v1.0.1). Set to "runner" to use whichever version the runner image preinstalled, which fails when it has none. Set to "skip" to disable automatic CLI setup.'
-    default: 'v1.55.0'
+    default: 'v1.55.1'
     required: false
   cli-platform:
     description: 'Optional canonical CLI target override for advanced diagnostics: linux-amd64, linux-arm64, linux-musl-amd64, linux-musl-arm64, macos-universal, windows-amd64, or windows-arm64.'
@@ -86,6 +86,8 @@ outputs:
     description: 'Immutable BoringCache artifact ID returned after a successful push or pull.'
   artifact-digest:
     description: 'Content SHA-256 from the completed Artifact receipt.'
+  artifact-scope:
+    description: 'workspace, or run for an Artifact uploaded by a restore-only job, such as a pull request, that only jobs in the same workflow run can read. Unset when the CLI or server does not report the scope.'
   artifact-download-path:
     description: 'Absolute destination after a successful artifact pull.'
   cache-hit:
