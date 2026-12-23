@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.57.0] - 2026-12-23
+
+### Changed
+
+- One installs CLI v1.57.0 by default. In `mode: ci`, npm, pnpm, Yarn and Bun
+  downloads are saved only when `.boringcache.toml` lists the entry. `npm ci`
+  no longer restores `node_modules`, and each project below the checkout root
+  has its own tag.
+
+### Fixed
+
+- `mode: ci` works with ccache versions that do not accept the newer remote
+  storage setting, including the version in Ubuntu 24.04.
+
 ## [1.56.1] - 2026-12-18
 
 ### Fixed
@@ -556,7 +570,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.56.1...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.57.0...HEAD
+[1.57.0]: https://github.com/boringcache/one/compare/v1.56.1...v1.57.0
 [1.56.1]: https://github.com/boringcache/one/compare/v1.56.0...v1.56.1
 [1.56.0]: https://github.com/boringcache/one/compare/v1.55.1...v1.56.0
 [1.55.1]: https://github.com/boringcache/one/compare/v1.55.0...v1.55.1
