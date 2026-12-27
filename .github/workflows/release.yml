@@ -104,7 +104,7 @@ jobs:
           subject-path: release-package.tar.gz
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "BoringCache One ${{ env.RELEASE_TAG }}"
@@ -120,7 +120,8 @@ jobs:
             See [README](https://github.com/boringcache/one) for usage.
           draft: false
           prerelease: false
-          overwrite_files: true
+          overwrite_files: false
+          fail_on_unmatched_files: true
           files: ./release-package.tar.gz
 
       - name: Verify package provenance attestation
