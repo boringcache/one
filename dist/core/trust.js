@@ -151,7 +151,7 @@ function validateTrustDecision(value, requested, forcedSource) {
         : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
     const cacheScope = decision.cache_scope;
     if (cacheScope !== undefined && (typeof cacheScope !== 'string'
-        || !/^(pr|branch|queue)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
+        || !/^(pr|branch|queue|agent)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
         throw new Error('An isolated cache decision requires a valid scope and cannot publish Artifacts.');
     }
     if ((artifactUpload === 'workspace') !== (writeAllowed && cacheScope === undefined)) {

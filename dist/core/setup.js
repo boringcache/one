@@ -18,6 +18,14 @@ const GITHUB_RELEASES_BASE = 'https://github.com/boringcache/cli/releases/downlo
  * against that instead of fetching SHA256SUMS, so the whole install is local.
  */
 const CHECKSUM_SIDECAR = 'boringcache.sha256';
+/** The key that signs SHA256SUMS for each release, from config/release-cosign-v1.pub. */
+const RELEASE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKaCEtUJN1OYbcoBzD9k8nma39YQG
+RXyLl5H1XoimZCWB+7Su1mFFFMPWS7nWPGcbxeB8F7nN5I3GUgRPWQ1FAw==
+-----END PUBLIC KEY-----
+`;
+/** Older releases have a keyless signature, and canary builds have none. */
+const FIRST_KEY_SIGNED_RELEASE = [1, 31, 0];
 /** cli-version value selecting whichever CLI the runner image provides. */
 const RUNNER_PROVIDED_VERSION = 'runner';
 const XCODE_PLUGIN_ASSET = 'libboringcache_xcode_cas-macos-universal.dylib';
@@ -332,14 +340,39 @@ function parseChecksums(content, assetName) {
     }
     return null;
 }
+export function hasReleaseKeySignature(version) {
+    const match = version.match(/^v(\d+)\.(\d+)\.(\d+)$/);
+    if (!match)
+        return false;
+    const parts = match.slice(1).map(Number);
+    const index = parts.findIndex((part, position) => part !== FIRST_KEY_SIGNED_RELEASE[position]);
+    return index === -1 || parts[index] > FIRST_KEY_SIGNED_RELEASE[index];
+}
+/** Check a Sigstore bundle that signs `content` with the release key. */
+export function isSignedByReleaseKey(content, bundle, publicKey = RELEASE_PUBLIC_KEY) {
+    try {
+        const signature = JSON.parse(bundle)?.messageSignature?.signature;
+        return typeof signature === 'string'
+            && crypto.verify('sha256', content, publicKey, Buffer.from(signature, 'base64'));
+    }
+    catch {
+        return false;
+    }
+}
 /**
- * Download SHA256SUMS and get expected checksum for the asset
+ * Download SHA256SUMS, check its signature and get the expected checksum for the asset
  */
 async function getExpectedChecksum(version, assetName) {
     try {
-        const checksumsPath = await downloadReleaseAsset(version, 'SHA256SUMS');
-        const content = await fs.promises.readFile(checksumsPath, 'utf-8');
-        const checksum = parseChecksums(content, assetName);
+        const [checksumsPath, bundlePath] = await Promise.all([
+            downloadReleaseAsset(version, 'SHA256SUMS'),
+            hasReleaseKeySignature(version) ? downloadReleaseAsset(version, 'SHA256SUMS.bundle') : null,
+        ]);
+        const content = await fs.promises.readFile(checksumsPath);
+        if (bundlePath && !isSignedByReleaseKey(content, await fs.promises.readFile(bundlePath, 'utf-8'))) {
+            throw new Error('SHA256SUMS is not signed by the BoringCache release key');
+        }
+        const checksum = parseChecksums(content.toString('utf-8'), assetName);
         if (!checksum) {
             throw new Error(`Checksum not found for asset: ${assetName}`);
         }
@@ -394,10 +427,10 @@ export async function isCliAvailable() {
  * the reported version rather than the literal input: companions are fetched
  * from the matching release, and "runner" is not a release tag.
  */
-export async function availableCliVersion() {
+export async function availableCliVersion(binary = 'boringcache') {
     try {
         let output = '';
-        const result = await exec.exec('boringcache', ['--version'], {
+        const result = await exec.exec(binary, ['--version'], {
             ignoreReturnCode: true,
             silent: true,
             listeners: {
@@ -488,7 +521,8 @@ export async function ensureBoringCache(options) {
         restoreFailed = outcome.serviceFailed;
         if (outcome.matchedKey) {
             routineInfo(`Restored CLI from cache (key: ${outcome.matchedKey})`);
-            toolPath = await verifiedToolCachePath(normalizedVersion, platform, cacheInfo.platformKey, enableVerify, binaryName);
+            // Any job that can write this cache could have added a digest file to it.
+            toolPath = await verifiedToolCachePath(normalizedVersion, platform, cacheInfo.platformKey, enableVerify, binaryName, false);
         }
     }
     if (!toolPath && runnerProvided) {
@@ -502,6 +536,13 @@ export async function ensureBoringCache(options) {
         }
         else if (restoreFailed) {
             core.debug('Skipping the CLI cache save because this job\'s cache restore failed');
+        }
+    }
+    if (enableVerify && hasReleaseKeySignature(normalizedVersion)) {
+        // The signed checksums name no version, so an older release passes them too.
+        const reported = await availableCliVersion(path.join(toolPath, binaryName));
+        if (reported && `v${reported}` !== normalizedVersion) {
+            throw new Error(`The BoringCache CLI for ${normalizedVersion} reports v${reported}. Setup stopped because it is not the requested release.`);
         }
     }
     const stableToolPath = await exposeBoringCacheCli(toolPath, binaryName, options.stableBinDir || getStableCliBinDir());
@@ -528,7 +569,7 @@ async function restoreCacheWithOutcome(paths, key) {
  * digest the runner image recorded beside the binary; only a copy without that
  * sidecar costs a SHA256SUMS fetch.
  */
-async function verifiedToolCachePath(normalizedVersion, platform, platformKey, verify, binaryName) {
+async function verifiedToolCachePath(normalizedVersion, platform, platformKey, verify, binaryName, trustSidecar = true) {
     const toolPath = findToolCachePath(TOOL_NAME, normalizedVersion.replace(/^v/, ''), platformKey);
     if (!toolPath) {
         return '';
@@ -541,7 +582,7 @@ async function verifiedToolCachePath(normalizedVersion, platform, platformKey, v
         return toolPath;
     }
     try {
-        const sidecarChecksum = readSidecarChecksum(toolPath, platform.assetName);
+        const sidecarChecksum = trustSidecar ? readSidecarChecksum(toolPath, platform.assetName) : null;
         const expectedChecksum = sidecarChecksum ?? await getExpectedChecksum(normalizedVersion, platform.assetName);
         const actualChecksum = await computeFileHash(binary);
         if (actualChecksum !== expectedChecksum) {

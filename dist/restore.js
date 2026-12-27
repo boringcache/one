@@ -182,7 +182,8 @@ export async function run() {
             throw new Error('Use a dedicated cache mode for staging.');
         }
         let trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
-        const expectedScope = { pull_request: 'pr-', push: 'branch-', merge_group: 'queue-' }[process.env.GITHUB_EVENT_NAME || ''];
+        const expectedScope = { pull_request: 'pr-', push: 'branch-', merge_group: 'queue-',
+            issues: 'agent-', issue_comment: 'agent-', pull_request_review: 'agent-', pull_request_review_comment: 'agent-' }[process.env.GITHUB_EVENT_NAME || ''];
         if (inputs.mode === 'ci' && trustDecision.write_allowed && ((pullRequest && !trustDecision.cache_scope)
             || (trustDecision.cache_scope && (!expectedScope || !trustDecision.cache_scope.startsWith(expectedScope))))) {
             trustDecision = await resolveTrustDecision('restore');

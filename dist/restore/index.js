@@ -43398,7 +43398,7 @@ function readLogTail(filePath, maxLines) {
 
 ;// ./dist/core/auth.js
 // Only pass this feature hint to the CLI processes that negotiate scoped cache access.
-const scopedCacheSupport = { BORINGCACHE_ACTION_CACHE_SCOPES: '1' };
+const scopedCacheSupport = { BORINGCACHE_ACTION_CACHE_SCOPES: '1', BORINGCACHE_ACTION_AGENT_SCOPE: '1' };
 const CI_BROKER_FILE_ENV = 'BORINGCACHE_CI_BROKER_FILE';
 function getAuthTokens() {
     const saveToken = process.env.BORINGCACHE_SAVE_TOKEN || undefined;
@@ -58993,6 +58993,7 @@ function orderedJs2Xml_getRawContent(arr, options, depth = 0) {
         const tagName = propName(item);
 
         if (tagName === options.textNodeName) {
+            if (item[tagName] === undefined || item[tagName] === null) continue;
             // Raw text content - NO processing, NO entity replacement
             content += valToStr(item[tagName]);
         } else if (tagName === options.cdataPropName) {
@@ -59232,7 +59233,7 @@ function Builder(options) {
  * Returns '1.0' if no declaration is found.
  */
 function detectXmlVersionFromObj(jObj, options) {
-  const decl = jObj['?xml'];
+  const decl = jObj && jObj['?xml'];
   if (decl && typeof decl === 'object') {
     // attributesGroupName path e.g. { '$$': { '@_version': '1.1' } }
     if (options.attributesGroupName && decl[options.attributesGroupName]) {
@@ -59250,7 +59251,7 @@ Builder.prototype.build = function (jObj) {
   if (this.options.preserveOrder) {
     return toXml(jObj, this.options);
   } else {
-    if (Array.isArray(jObj) && this.options.arrayNodeName && this.options.arrayNodeName.length > 1) {
+    if (Array.isArray(jObj) && this.options.arrayNodeName) {
       jObj = {
         [this.options.arrayNodeName]: jObj
       }
@@ -59282,11 +59283,16 @@ Builder.prototype.j2x = function (jObj, level, matcher, qNameValidator) {
     // Special keys (textNodeName, cdataPropName, commentPropName, attributeNamePrefix,
     // attributesGroupName, "?" PI tags) are exempt — they are builder-internal conventions,
     // not user-supplied XML names.
+    // A prefixed key is an attribute only if its value can be written as one.
+    // Objects (including Date) and arrays are written as tags, so check them as tag names.
+    const value = jObj[key];
+    const canBeAttribute = value === null || typeof value !== 'object';
+
     const isSpecialKey = key === this.options.textNodeName
       || key === this.options.cdataPropName
       || key === this.options.commentPropName
       || (this.options.attributesGroupName && key === this.options.attributesGroupName)
-      || this.isAttribute(key);
+      || (canBeAttribute && this.isAttribute(key));
     //|| key[0] === '?';
 
     const resolvedKey = isSpecialKey
@@ -59352,9 +59358,12 @@ Builder.prototype.j2x = function (jObj, level, matcher, qNameValidator) {
         if (typeof item === 'undefined') {
           // supress undefined node
         } else if (item === null) {
-          if (resolvedKey[0] === "?") val += this.indentate(level) + '<' + resolvedKey + '?' + this.tagEndChar;
-          else val += this.indentate(level) + '<' + resolvedKey + '/' + this.tagEndChar;
-        } else if (typeof item === 'object') {
+          // Keep null entries in array order
+          const nullTag = this.indentate(level) + '<' + resolvedKey
+            + (resolvedKey[0] === "?" ? '?' : '/') + this.tagEndChar;
+          if (this.options.oneListGroup) val += nullTag;
+          else listTagVal += nullTag;
+        } else if (typeof item === 'object' && !(item instanceof Date)) {
           if (this.options.oneListGroup) {
             // Push tag to matcher before recursive call
             matcher.push(resolvedKey);
@@ -59405,9 +59414,12 @@ Builder.prototype.j2x = function (jObj, level, matcher, qNameValidator) {
         const Ks = Object.keys(jObj[key]);
         const L = Ks.length;
         for (let j = 0; j < L; j++) {
+          const attrValue = jObj[key][Ks[j]];
+          if (attrValue == null) continue;
+
           // Resolve attribute names inside attributesGroupName
           const resolvedAttr = resolveName(Ks[j], true, this.options, matcher, qNameValidator);
-          attrStr += this.buildAttrPairStr(resolvedAttr, valToStr(jObj[key][Ks[j]]), isCurrentStopNode);
+          attrStr += this.buildAttrPairStr(resolvedAttr, valToStr(attrValue), isCurrentStopNode);
         }
       } else {
         val += this.processTextOrObjNode(jObj[key], resolvedKey, level, matcher, qNameValidator)
@@ -59509,7 +59521,8 @@ Builder.prototype.buildRawContent = function (obj, depth = 0) {
 
   // Check if this is a stopNode data from parser: { "#text": "raw xml", "@_attr": "val" }
   if (obj[this.options.textNodeName] !== undefined) {
-    return obj[this.options.textNodeName]; // Return raw text without encoding
+    const text = obj[this.options.textNodeName];
+    return text === null ? '' : valToStr(text); // Return raw text without encoding
   }
 
   // Build raw XML from nested structure
@@ -59523,6 +59536,11 @@ Builder.prototype.buildRawContent = function (obj, depth = 0) {
     if (this.options.attributesGroupName && key === this.options.attributesGroupName) continue;
 
     const value = obj[key];
+    if (value === undefined) continue;
+    if (value === null && key !== this.options.textNodeName) {
+      content += `<${key}/>`;
+      continue;
+    }
 
     if (key === this.options.textNodeName) {
       content += value; // Raw text
@@ -59718,6 +59736,7 @@ function isAttribute(name /*, options*/) {
     return false;
   }
 }
+
 ;// ./node_modules/fast-xml-parser/src/xmlbuilder/json2xml.js
 // Re-export from fast-xml-builder for backward compatibility
 
@@ -63674,8 +63693,9 @@ const HTML_PATTERNS = [
   {
     id: 'html-inline-event-handler',
     description: 'Inline event handler attributes: onclick=, onerror=, onload=, etc.',
-    // \bon ensures we match a word boundary so "phonetic=" is not caught
-    pattern: /\bon\w{1,30}\s*=/i,
+    // Attribute position only: start of input, whitespace, `/`, a closing quote, or an entity for one.
+    // `\b` alone also matches after `?`/`&` in URLs.
+    pattern: /(?:^|[\s"'/<]|&(?:quot|apos|sol);?)on\w{1,30}\s*=/i,
   },
   {
     id: 'html-entity-obfuscated-script',
@@ -63865,12 +63885,13 @@ const SVG_PATTERNS = [
   {
     id: 'svg-event-handler',
     description: 'SVG-specific event handler attributes: onload=, onerror=, onactivate=, etc.',
-    pattern: /\bon(?:load|error|activate|begin|end|repeat|focus|blur|click|mouse\w{1,20}|key\w{1,20})\s*=/i,
+    // Attribute position only, including &quot; &apos; &sol; before on*=.
+    pattern: /(?:^|[\s"'/<]|&(?:quot|apos|sol);?)on(?:load|error|activate|begin|end|repeat|focus|blur|click|mouse\w{1,20}|key\w{1,20})\s*=/i,
   },
   {
     id: 'svg-handler-generic',
     description: 'Generic on* handler catch-all for SVG attributes',
-    pattern: /\bon\w{1,30}\s*=/i,
+    pattern: /(?:^|[\s"'/<]|&(?:quot|apos|sol);?)on\w{1,30}\s*=/i,
   },
   {
     id: 'svg-filter-feimage',
@@ -101903,6 +101924,14 @@ const GITHUB_RELEASES_BASE = 'https://github.com/boringcache/cli/releases/downlo
  * against that instead of fetching SHA256SUMS, so the whole install is local.
  */
 const CHECKSUM_SIDECAR = 'boringcache.sha256';
+/** The key that signs SHA256SUMS for each release, from config/release-cosign-v1.pub. */
+const RELEASE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKaCEtUJN1OYbcoBzD9k8nma39YQG
+RXyLl5H1XoimZCWB+7Su1mFFFMPWS7nWPGcbxeB8F7nN5I3GUgRPWQ1FAw==
+-----END PUBLIC KEY-----
+`;
+/** Older releases have a keyless signature, and canary builds have none. */
+const FIRST_KEY_SIGNED_RELEASE = [1, 31, 0];
 /** cli-version value selecting whichever CLI the runner image provides. */
 const RUNNER_PROVIDED_VERSION = 'runner';
 const XCODE_PLUGIN_ASSET = 'libboringcache_xcode_cas-macos-universal.dylib';
@@ -102217,14 +102246,39 @@ function parseChecksums(content, assetName) {
     }
     return null;
 }
+function hasReleaseKeySignature(version) {
+    const match = version.match(/^v(\d+)\.(\d+)\.(\d+)$/);
+    if (!match)
+        return false;
+    const parts = match.slice(1).map(Number);
+    const index = parts.findIndex((part, position) => part !== FIRST_KEY_SIGNED_RELEASE[position]);
+    return index === -1 || parts[index] > FIRST_KEY_SIGNED_RELEASE[index];
+}
+/** Check a Sigstore bundle that signs `content` with the release key. */
+function isSignedByReleaseKey(content, bundle, publicKey = RELEASE_PUBLIC_KEY) {
+    try {
+        const signature = JSON.parse(bundle)?.messageSignature?.signature;
+        return typeof signature === 'string'
+            && external_crypto_namespaceObject.verify('sha256', content, publicKey, Buffer.from(signature, 'base64'));
+    }
+    catch {
+        return false;
+    }
+}
 /**
- * Download SHA256SUMS and get expected checksum for the asset
+ * Download SHA256SUMS, check its signature and get the expected checksum for the asset
  */
 async function getExpectedChecksum(version, assetName) {
     try {
-        const checksumsPath = await downloadReleaseAsset(version, 'SHA256SUMS');
-        const content = await external_fs_namespaceObject.promises.readFile(checksumsPath, 'utf-8');
-        const checksum = parseChecksums(content, assetName);
+        const [checksumsPath, bundlePath] = await Promise.all([
+            downloadReleaseAsset(version, 'SHA256SUMS'),
+            hasReleaseKeySignature(version) ? downloadReleaseAsset(version, 'SHA256SUMS.bundle') : null,
+        ]);
+        const content = await external_fs_namespaceObject.promises.readFile(checksumsPath);
+        if (bundlePath && !isSignedByReleaseKey(content, await external_fs_namespaceObject.promises.readFile(bundlePath, 'utf-8'))) {
+            throw new Error('SHA256SUMS is not signed by the BoringCache release key');
+        }
+        const checksum = parseChecksums(content.toString('utf-8'), assetName);
         if (!checksum) {
             throw new Error(`Checksum not found for asset: ${assetName}`);
         }
@@ -102279,10 +102333,10 @@ async function isCliAvailable() {
  * the reported version rather than the literal input: companions are fetched
  * from the matching release, and "runner" is not a release tag.
  */
-async function availableCliVersion() {
+async function availableCliVersion(binary = 'boringcache') {
     try {
         let output = '';
-        const result = await exec('boringcache', ['--version'], {
+        const result = await exec(binary, ['--version'], {
             ignoreReturnCode: true,
             silent: true,
             listeners: {
@@ -102373,7 +102427,8 @@ async function ensureBoringCache(options) {
         restoreFailed = outcome.serviceFailed;
         if (outcome.matchedKey) {
             routineInfo(`Restored CLI from cache (key: ${outcome.matchedKey})`);
-            toolPath = await verifiedToolCachePath(normalizedVersion, platform, cacheInfo.platformKey, enableVerify, binaryName);
+            // Any job that can write this cache could have added a digest file to it.
+            toolPath = await verifiedToolCachePath(normalizedVersion, platform, cacheInfo.platformKey, enableVerify, binaryName, false);
         }
     }
     if (!toolPath && runnerProvided) {
@@ -102387,6 +102442,13 @@ async function ensureBoringCache(options) {
         }
         else if (restoreFailed) {
             core_debug('Skipping the CLI cache save because this job\'s cache restore failed');
+        }
+    }
+    if (enableVerify && hasReleaseKeySignature(normalizedVersion)) {
+        // The signed checksums name no version, so an older release passes them too.
+        const reported = await availableCliVersion(external_path_namespaceObject.join(toolPath, binaryName));
+        if (reported && `v${reported}` !== normalizedVersion) {
+            throw new Error(`The BoringCache CLI for ${normalizedVersion} reports v${reported}. Setup stopped because it is not the requested release.`);
         }
     }
     const stableToolPath = await exposeBoringCacheCli(toolPath, binaryName, options.stableBinDir || getStableCliBinDir());
@@ -102413,7 +102475,7 @@ async function restoreCacheWithOutcome(paths, key) {
  * digest the runner image recorded beside the binary; only a copy without that
  * sidecar costs a SHA256SUMS fetch.
  */
-async function verifiedToolCachePath(normalizedVersion, platform, platformKey, verify, binaryName) {
+async function verifiedToolCachePath(normalizedVersion, platform, platformKey, verify, binaryName, trustSidecar = true) {
     const toolPath = findToolCachePath(TOOL_NAME, normalizedVersion.replace(/^v/, ''), platformKey);
     if (!toolPath) {
         return '';
@@ -102426,7 +102488,7 @@ async function verifiedToolCachePath(normalizedVersion, platform, platformKey, v
         return toolPath;
     }
     try {
-        const sidecarChecksum = readSidecarChecksum(toolPath, platform.assetName);
+        const sidecarChecksum = trustSidecar ? readSidecarChecksum(toolPath, platform.assetName) : null;
         const expectedChecksum = sidecarChecksum ?? await getExpectedChecksum(normalizedVersion, platform.assetName);
         const actualChecksum = await computeFileHash(binary);
         if (actualChecksum !== expectedChecksum) {
@@ -103106,7 +103168,8 @@ async function startRegistryProxy(options) {
         stdio: ['ignore', logFd, logFd],
         env: {
             ...process.env,
-        }
+            ...(options.credential && { BORINGCACHE_PROXY_CREDENTIAL: options.credential }),
+        },
     });
     child.unref();
     external_fs_namespaceObject.closeSync(logFd);
@@ -103120,6 +103183,8 @@ async function startRegistryProxy(options) {
         if (reportedBudgetSecs !== null) {
             handle.shutdownBudgetSecs = reportedBudgetSecs;
         }
+        if (options.endpoint)
+            exportVariable('BORINGCACHE_PROXY_ENDPOINT', options.endpoint);
         return handle;
     }
     catch (error) {
@@ -108652,7 +108717,7 @@ function validateTrustDecision(value, requested, forcedSource) {
         : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
     const cacheScope = decision.cache_scope;
     if (cacheScope !== undefined && (typeof cacheScope !== 'string'
-        || !/^(pr|branch|queue)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
+        || !/^(pr|branch|queue|agent)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
         throw new Error('An isolated cache decision requires a valid scope and cannot publish Artifacts.');
     }
     if ((artifactUpload === 'workspace') !== (writeAllowed && cacheScope === undefined)) {
@@ -109127,7 +109192,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.57.0',
+        cliVersion: getInput('cli-version') || 'v1.58.0',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -109863,6 +109928,7 @@ async function runNativeProcess(command, args, timeoutMs, spawnProcess = externa
 
 
 
+
 class DockerBuildFailure extends Error {
     constructor(message) {
         super(message);
@@ -109880,8 +109946,8 @@ async function runDockerBuildOperation(operation) {
         throw new DockerBuildFailure(error instanceof Error ? error.message : String(error));
     }
 }
-function actionProxyOptions(options, proxyPlan, failOnCacheError = false) {
-    return { ...options, args: proxyPlan?.command, failOnCacheError };
+function actionProxyOptions(options, proxyPlan, failOnCacheError) {
+    return { ...options, args: proxyPlan?.command, credential: proxyPlan?.credential, endpoint: proxyPlan?.endpoint, failOnCacheError };
 }
 function adapterVerificationSpecs(plan) {
     return requireCliVerificationTags(plan.verification_tags, plan.adapter || 'adapter')
@@ -110118,10 +110184,12 @@ async function resolveAdapterCliPlan(adapter, workspace, workingDirectory, input
         args.push('--phase', options.phase);
     }
     args.push('--dry-run', '--json');
+    const credential = planCredential(adapter, preferredPort);
     let stdout = '';
     let stderr = '';
     const exitCode = await exec('boringcache', args, {
         cwd: workingDirectory,
+        ...(credential && { env: { ...process.env, BORINGCACHE_PROXY_CREDENTIAL: credential } }),
         ignoreReturnCode: true,
         silent: true,
         listeners: {
@@ -110148,9 +110216,29 @@ async function resolveAdapterCliPlan(adapter, workspace, workingDirectory, input
     requireMachineConnectionWorkspace(plan);
     if (options.preflight !== false)
         await preflightPlannedRequirements(adapter, plan, workingDirectory);
+    // Older CLIs ignore the credential, and their plans do not name an endpoint.
+    const endpoint = plan.env_vars?.BORINGCACHE_PROXY_ENDPOINT;
+    if (credential && endpoint) {
+        plan.proxy.credential = credential;
+        plan.proxy.endpoint = endpoint;
+    }
     return plan;
 }
-async function startPortableCacheProxy(workspace, port, tag, readOnly = false, proxyPlan, failOnCacheError = false) {
+/**
+ * Only this job's tools get the credential, so other users and containers on
+ * the machine cannot change the cache. A workflow that chooses the port may
+ * build the URL itself. Gradle's configuration cache depends on the URL, so a
+ * new value for each job would discard it. Docker builds have their own.
+ */
+function planCredential(adapter, preferredPort) {
+    if (preferredPort > 0 || ['docker', 'buildkit', 'gradle'].includes(adapter)) {
+        return undefined;
+    }
+    const credential = (0,external_crypto_namespaceObject.randomBytes)(16).toString('hex');
+    core_setSecret(credential);
+    return credential;
+}
+async function startPortableCacheProxy(workspace, port, tag, readOnly, proxyPlan, failOnCacheError) {
     const proxy = await startRegistryProxy(actionProxyOptions({
         command: 'cache-registry',
         workspace,
@@ -110394,7 +110482,7 @@ async function runBazelRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     applyAdapterSetupPlan(setup);
@@ -110425,7 +110513,7 @@ async function runGoRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     if (setup)
@@ -110477,7 +110565,7 @@ async function runGradleRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     applyAdapterSetupPlan(setup);
@@ -110505,7 +110593,7 @@ async function runMavenRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     applyAdapterSetupPlan(setup);
@@ -110650,7 +110738,7 @@ async function runTurboProxyRestore(plan, inputs) {
     const workspace = turboPlan.workspace;
     const cacheTag = turboPlan.tag;
     const preflight = await checkDirectCacheProxyTagStatus(plannedCacheCheck(turboPlan));
-    const proxy = await startPortableCacheProxy(workspace, turboPlan.proxy.port, cacheTag, turboPlan.proxy.read_only, turboPlan.proxy);
+    const proxy = await startPortableCacheProxy(workspace, turboPlan.proxy.port, cacheTag, turboPlan.proxy.read_only, turboPlan.proxy, inputs.failOnCacheError);
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     exportEnvVars(plannedProxyEnv(turboPlan, proxy.port));
@@ -110669,7 +110757,7 @@ async function runNxProxyRestore(plan, inputs) {
     const workspace = nxPlan.workspace;
     const cacheTag = nxPlan.tag;
     const preflight = await checkDirectCacheProxyTagStatus(plannedCacheCheck(nxPlan));
-    const proxy = await startPortableCacheProxy(workspace, nxPlan.proxy.port, cacheTag, nxPlan.proxy.read_only, nxPlan.proxy);
+    const proxy = await startPortableCacheProxy(workspace, nxPlan.proxy.port, cacheTag, nxPlan.proxy.read_only, nxPlan.proxy, inputs.failOnCacheError);
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     exportEnvVars(plannedProxyEnv(nxPlan, proxy.port));
@@ -112178,7 +112266,8 @@ async function run() {
             throw new Error('Use a dedicated cache mode for staging.');
         }
         let trustDecision = await utils_resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
-        const expectedScope = { pull_request: 'pr-', push: 'branch-', merge_group: 'queue-' }[process.env.GITHUB_EVENT_NAME || ''];
+        const expectedScope = { pull_request: 'pr-', push: 'branch-', merge_group: 'queue-',
+            issues: 'agent-', issue_comment: 'agent-', pull_request_review: 'agent-', pull_request_review_comment: 'agent-' }[process.env.GITHUB_EVENT_NAME || ''];
         if (inputs.mode === 'ci' && trustDecision.write_allowed && ((pullRequest && !trustDecision.cache_scope)
             || (trustDecision.cache_scope && (!expectedScope || !trustDecision.cache_scope.startsWith(expectedScope))))) {
             trustDecision = await utils_resolveTrustDecision('restore');

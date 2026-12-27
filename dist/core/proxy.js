@@ -241,7 +241,8 @@ export async function startRegistryProxy(options) {
         stdio: ['ignore', logFd, logFd],
         env: {
             ...process.env,
-        }
+            ...(options.credential && { BORINGCACHE_PROXY_CREDENTIAL: options.credential }),
+        },
     });
     child.unref();
     fs.closeSync(logFd);
@@ -255,6 +256,8 @@ export async function startRegistryProxy(options) {
         if (reportedBudgetSecs !== null) {
             handle.shutdownBudgetSecs = reportedBudgetSecs;
         }
+        if (options.endpoint)
+            core.exportVariable('BORINGCACHE_PROXY_ENDPOINT', options.endpoint);
         return handle;
     }
     catch (error) {

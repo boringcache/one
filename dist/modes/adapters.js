@@ -27,7 +27,7 @@ export async function runBazelRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     applyAdapterSetupPlan(setup);
@@ -58,7 +58,7 @@ export async function runGoRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     if (setup)
@@ -110,7 +110,7 @@ export async function runGradleRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     applyAdapterSetupPlan(setup);
@@ -138,7 +138,7 @@ export async function runMavenRestore(plan, inputs) {
         port: proxyPlan.proxy.port,
         verbose: inputs.verbose,
         readOnly: proxyPlan.proxy.read_only,
-    }, proxyPlan.proxy));
+    }, proxyPlan.proxy, inputs.failOnCacheError));
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     applyAdapterSetupPlan(setup);
@@ -283,7 +283,7 @@ export async function runTurboProxyRestore(plan, inputs) {
     const workspace = turboPlan.workspace;
     const cacheTag = turboPlan.tag;
     const preflight = await checkDirectCacheProxyTagStatus(plannedCacheCheck(turboPlan));
-    const proxy = await startPortableCacheProxy(workspace, turboPlan.proxy.port, cacheTag, turboPlan.proxy.read_only, turboPlan.proxy);
+    const proxy = await startPortableCacheProxy(workspace, turboPlan.proxy.port, cacheTag, turboPlan.proxy.read_only, turboPlan.proxy, inputs.failOnCacheError);
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     exportEnvVars(plannedProxyEnv(turboPlan, proxy.port));
@@ -302,7 +302,7 @@ export async function runNxProxyRestore(plan, inputs) {
     const workspace = nxPlan.workspace;
     const cacheTag = nxPlan.tag;
     const preflight = await checkDirectCacheProxyTagStatus(plannedCacheCheck(nxPlan));
-    const proxy = await startPortableCacheProxy(workspace, nxPlan.proxy.port, cacheTag, nxPlan.proxy.read_only, nxPlan.proxy);
+    const proxy = await startPortableCacheProxy(workspace, nxPlan.proxy.port, cacheTag, nxPlan.proxy.read_only, nxPlan.proxy, inputs.failOnCacheError);
     saveModeState('proxy-pid', String(proxy.pid));
     saveProxyModeState(proxy);
     exportEnvVars(plannedProxyEnv(nxPlan, proxy.port));

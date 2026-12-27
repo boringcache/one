@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.58.0] - 2026-12-27
+
+### Added
+
+- Jobs that someone starts from an issue, comment or review can save to an
+  isolated agent cache when the Workspace allows isolated cache saves. This needs
+  CLI v1.58.0 or newer. Shared caches stay read-only.
+
+### Changed
+
+- One installs CLI v1.58.0 by default.
+
+### Fixed
+
+- `fail-on-cache-error: true` now applies to the cache proxy in the `bazel`,
+  `go`, `gradle`, `maven`, `nx` and `turbo` modes. A cache that could not be
+  saved in those modes could leave the job green.
+
+### Security
+
+- One checks the release signature on the CLI checksums before it installs CLI
+  v1.31.0 or newer, and stops when the signature is missing or wrong. A CLI
+  restored from the GitHub Actions cache is checked against the same signed
+  checksums. Setup also stops when the CLI reports another version than the one
+  requested.
+- The cache proxy that One keeps running for later steps needs a credential,
+  which is part of the address that One gives to the tools. Another container or
+  program on the runner could write to the cache through the port. A step that
+  builds the address itself can use `BORINGCACHE_PROXY_ENDPOINT`. A job that sets
+  `proxy-port`, and `mode: gradle`, keep a proxy without a credential. This needs
+  CLI v1.58.0 or newer.
+
 
 ## [1.57.0] - 2026-12-23
 
@@ -570,7 +602,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.57.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.58.0...HEAD
+[1.58.0]: https://github.com/boringcache/one/compare/v1.57.0...v1.58.0
 [1.57.0]: https://github.com/boringcache/one/compare/v1.56.1...v1.57.0
 [1.56.1]: https://github.com/boringcache/one/compare/v1.56.0...v1.56.1
 [1.56.0]: https://github.com/boringcache/one/compare/v1.55.1...v1.56.0

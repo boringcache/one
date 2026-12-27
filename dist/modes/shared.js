@@ -1,6 +1,7 @@
 import { cacheProfileArgs, requireMachineConnectionWorkspace } from '../core/plan';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
+import { randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -23,8 +24,8 @@ export async function runDockerBuildOperation(operation) {
         throw new DockerBuildFailure(error instanceof Error ? error.message : String(error));
     }
 }
-export function actionProxyOptions(options, proxyPlan, failOnCacheError = false) {
-    return { ...options, args: proxyPlan?.command, failOnCacheError };
+export function actionProxyOptions(options, proxyPlan, failOnCacheError) {
+    return { ...options, args: proxyPlan?.command, credential: proxyPlan?.credential, endpoint: proxyPlan?.endpoint, failOnCacheError };
 }
 export function adapterVerificationSpecs(plan) {
     return requireCliVerificationTags(plan.verification_tags, plan.adapter || 'adapter')
@@ -261,10 +262,12 @@ export async function resolveAdapterCliPlan(adapter, workspace, workingDirectory
         args.push('--phase', options.phase);
     }
     args.push('--dry-run', '--json');
+    const credential = planCredential(adapter, preferredPort);
     let stdout = '';
     let stderr = '';
     const exitCode = await exec.exec('boringcache', args, {
         cwd: workingDirectory,
+        ...(credential && { env: { ...process.env, BORINGCACHE_PROXY_CREDENTIAL: credential } }),
         ignoreReturnCode: true,
         silent: true,
         listeners: {
@@ -291,9 +294,29 @@ export async function resolveAdapterCliPlan(adapter, workspace, workingDirectory
     requireMachineConnectionWorkspace(plan);
     if (options.preflight !== false)
         await preflightPlannedRequirements(adapter, plan, workingDirectory);
+    // Older CLIs ignore the credential, and their plans do not name an endpoint.
+    const endpoint = plan.env_vars?.BORINGCACHE_PROXY_ENDPOINT;
+    if (credential && endpoint) {
+        plan.proxy.credential = credential;
+        plan.proxy.endpoint = endpoint;
+    }
     return plan;
 }
-export async function startPortableCacheProxy(workspace, port, tag, readOnly = false, proxyPlan, failOnCacheError = false) {
+/**
+ * Only this job's tools get the credential, so other users and containers on
+ * the machine cannot change the cache. A workflow that chooses the port may
+ * build the URL itself. Gradle's configuration cache depends on the URL, so a
+ * new value for each job would discard it. Docker builds have their own.
+ */
+function planCredential(adapter, preferredPort) {
+    if (preferredPort > 0 || ['docker', 'buildkit', 'gradle'].includes(adapter)) {
+        return undefined;
+    }
+    const credential = randomBytes(16).toString('hex');
+    core.setSecret(credential);
+    return credential;
+}
+export async function startPortableCacheProxy(workspace, port, tag, readOnly, proxyPlan, failOnCacheError) {
     const proxy = await startRegistryProxy(actionProxyOptions({
         command: 'cache-registry',
         workspace,
