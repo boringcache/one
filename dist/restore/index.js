@@ -109192,7 +109192,7 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.58.0',
+        cliVersion: getInput('cli-version') || 'v1.59.0',
         cliPlatform: getInput('cli-platform'),
         mode,
         artifact: getArtifactInputs(mode),
@@ -110184,7 +110184,7 @@ async function resolveAdapterCliPlan(adapter, workspace, workingDirectory, input
         args.push('--phase', options.phase);
     }
     args.push('--dry-run', '--json');
-    const credential = planCredential(adapter, preferredPort);
+    const credential = planCredential(adapter);
     let stdout = '';
     let stderr = '';
     const exitCode = await exec('boringcache', args, {
@@ -110226,12 +110226,10 @@ async function resolveAdapterCliPlan(adapter, workspace, workingDirectory, input
 }
 /**
  * Only this job's tools get the credential, so other users and containers on
- * the machine cannot change the cache. A workflow that chooses the port may
- * build the URL itself. Gradle's configuration cache depends on the URL, so a
- * new value for each job would discard it. Docker builds have their own.
+ * the machine cannot change the cache. Docker builds have their own.
  */
-function planCredential(adapter, preferredPort) {
-    if (preferredPort > 0 || ['docker', 'buildkit', 'gradle'].includes(adapter)) {
+function planCredential(adapter) {
+    if (['docker', 'buildkit'].includes(adapter)) {
         return undefined;
     }
     const credential = (0,external_crypto_namespaceObject.randomBytes)(16).toString('hex');
