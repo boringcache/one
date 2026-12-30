@@ -25,6 +25,6 @@ Reports about the Action runtime, distribution bundle, release pipeline,
 credential isolation, trust decisions, cache publication boundary, or the
 Action-to-CLI contract are welcome through either private reporting path.
 
-For service, website, account, Artifact, Registry, or other product reports,
+For service, website, account, or other product reports,
 use [security@boringcache.com](mailto:security@boringcache.com) or the
 [BoringCache security policy](https://boringcache.com/security).

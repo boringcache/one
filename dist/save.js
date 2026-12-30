@@ -122,10 +122,6 @@ export async function run() {
             routineInfo('Post step skipped: the main step did not create a lifecycle plan.');
             return;
         }
-        if (resolvedMode === 'artifact') {
-            routineInfo('Post step skipped: the artifact transfer ran in the main Action step.');
-            return;
-        }
         const inputs = getInputs();
         strictPostFailure = inputs.failOnCacheError;
         diagnostics = loadDiagnosticsConfig(inputs);

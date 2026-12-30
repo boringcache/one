@@ -3,7 +3,6 @@ import * as path from 'path';
 import { loadDiagnosticsConfig, normalizeDiagnosticsLogLines, normalizeDiagnosticsMode } from './diagnostics';
 import { normalizeTrustPolicy } from './trust';
 import { normalizeMode } from '../modes';
-import { getArtifactInputs } from './artifacts';
 export const DEFAULT_OCI_HYDRATION_POLICY = 'metadata-only';
 export const SAVE_ALWAYS_ENVIRONMENT = 'BORINGCACHE_SAVE_ALWAYS';
 export function resolveSavePolicy() {
@@ -22,10 +21,9 @@ export function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: core.getInput('cli-version') || 'v1.59.0',
+        cliVersion: core.getInput('cli-version') || 'v1.60.0',
         cliPlatform: core.getInput('cli-platform'),
         mode,
-        artifact: getArtifactInputs(mode),
         workingDirectory: path.resolve(core.getInput('working-directory') || '.'),
         trustPolicy: normalizeTrustPolicy(core.getInput('trust-policy') || 'auto'),
         readOnly: false,

@@ -21,8 +21,6 @@ export async function runWithoutCache(inputs) {
         case 'turbo':
         case 'xcode':
             return false;
-        case 'artifact':
-            throw new Error('Artifact transfers require a Machine connection or explicit credentials.');
         case 'docker':
         case 'buildkit':
         case 'cargo':

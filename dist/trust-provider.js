@@ -15,7 +15,7 @@ function isObject(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 function assertSubject(value) {
-    if (!isObject(value) || !['archive', 'archive-graph', 'oci', 'gha-cache', 'kv-batch', 'artifact', 'registry'].includes(String(value.kind))) {
+    if (!isObject(value) || !['archive', 'archive-graph', 'oci', 'gha-cache', 'kv-batch'].includes(String(value.kind))) {
         throw new Error('subject.kind is invalid');
     }
     if (!isObject(value.digest) || !/^[0-9a-f]{64}$/.test(String(value.digest.sha256))) {

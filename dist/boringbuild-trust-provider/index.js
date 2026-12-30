@@ -1519,7 +1519,7 @@ function assertRequest(value) {
     if (!boringbuild_trust_provider_isObject(value) || value.protocol_version !== PROTOCOL_VERSION
         || typeof value.request_id !== 'string' || !/^[0-9a-f-]{36}$/.test(value.request_id)
         || !boringbuild_trust_provider_isObject(value.subject) || ![
-        'archive', 'archive-graph', 'oci', 'gha-cache', 'kv-batch', 'artifact', 'registry',
+        'archive', 'archive-graph', 'oci', 'gha-cache', 'kv-batch',
     ].includes(String(value.subject.kind))
         || !boringbuild_trust_provider_isObject(value.subject.digest)
         || !/^[0-9a-f]{64}$/.test(String(value.subject.digest.sha256))) {

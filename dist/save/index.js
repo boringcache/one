@@ -101871,7 +101871,6 @@ async function saveImmutableToolCache(paths, key, label) {
 
 
 const TOOL_NAME = 'boringcache';
-const CANONICAL_RELEASES_BASE = 'https://artifacts.boringcache.com/releases/cli';
 const GITHUB_RELEASES_BASE = 'https://github.com/boringcache/cli/releases/download';
 /**
  * A runner image that preinstalls the CLI writes one SHA256SUMS line for the
@@ -102138,11 +102137,12 @@ function getPlatformInfo(platformOverride) {
 }
 function getReleaseAssetUrls(version, assetName) {
     const githubUrl = `${GITHUB_RELEASES_BASE}/${version}/${assetName}`;
-    if (!/^v\d+\.\d+\.\d+$/.test(version)) {
+    const customOrigin = (process.env.BORINGCACHE_RELEASE_ORIGIN || '').trim().replace(/\/+$/, '');
+    if (!customOrigin || !/^v\d+\.\d+\.\d+$/.test(version)) {
         return [githubUrl];
     }
     return [
-        `${CANONICAL_RELEASES_BASE}/${version}/${assetName}`,
+        `${customOrigin}/releases/cli/${version}/${assetName}`,
         githubUrl,
     ];
 }
@@ -108370,21 +108370,12 @@ function normalizeScope(value, label) {
     }
     return normalized;
 }
-function normalizeArtifactBackendId(value, label) {
-    const normalized = value.trim();
-    if (!normalized || Buffer.byteLength(normalized) > 128 || normalized.includes(':')) {
-        throw new Error(`${label} must contain 1-128 bytes and must not contain colons.`);
-    }
-    return normalized;
-}
 function readDefaultBranch() {
     const branch = githubContext.payload.repository?.default_branch;
     return typeof branch === 'string' ? branch.trim() : '';
 }
 function resolveGitHubCacheIdentity() {
     const repositoryId = parseRepositoryId(process.env.GITHUB_REPOSITORY_ID || '');
-    const workflowRunBackendId = normalizeArtifactBackendId(process.env.GITHUB_RUN_ID || '', 'GITHUB_RUN_ID');
-    const workflowJobRunBackendId = normalizeArtifactBackendId(process.env.GITHUB_JOB || '', 'GITHUB_JOB');
     const scope = normalizeScope(process.env.GITHUB_REF || '', 'GITHUB_REF');
     const fallbacks = [
         (process.env.GITHUB_BASE_REF || '').trim(),
@@ -108399,7 +108390,7 @@ function resolveGitHubCacheIdentity() {
             readScopes.push(normalized);
         }
     }
-    return { repositoryId, workflowRunBackendId, workflowJobRunBackendId, scope, readScopes };
+    return { repositoryId, scope, readScopes };
 }
 function parseReadyEnvironment(contents, host, port) {
     const parsed = JSON.parse(contents);
@@ -108471,8 +108462,6 @@ async function startGhaAdapter(options) {
         'gha',
         '--host', host,
         '--repository-id', repositoryId,
-        '--workflow-run-backend-id', normalizeArtifactBackendId(options.workflowRunBackendId, 'workflow run backend id'),
-        '--workflow-job-run-backend-id', normalizeArtifactBackendId(options.workflowJobRunBackendId, 'workflow job run backend id'),
         '--scope', scope,
         '--ready-file', readyPath,
     ];
@@ -108557,7 +108546,6 @@ const TRUST_REASONS = [
     'missing_save_token',
 ];
 const RESOLVED_POLICIES = ['restore', 'stage', 'publish'];
-const ARTIFACT_UPLOAD_SCOPES = ['workspace', 'run', 'none'];
 const PROMOTABLE_TOKEN_ENV = new Set([RESTORE_TOKEN_ENV, STAGE_TOKEN_ENV, SAVE_TOKEN_ENV]);
 const REVOCABLE_ENV = new Set([
     ...RETIRED_AMBIENT_ENV,
@@ -108680,19 +108668,10 @@ function validateTrustDecision(value, requested, forcedSource) {
     if (writeAllowed !== (resolved !== 'restore')) {
         throw new Error(`Trust decision write_allowed contradicts resolved=${resolved}`);
     }
-    const artifactUpload = decision.artifact_upload === undefined
-        ? (writeAllowed ? 'workspace' : 'none')
-        : enumField(decision, 'artifact_upload', ARTIFACT_UPLOAD_SCOPES);
     const cacheScope = decision.cache_scope;
     if (cacheScope !== undefined && (typeof cacheScope !== 'string'
-        || !/^(pr|branch|queue|agent)-[a-f0-9]{32}$/.test(cacheScope) || artifactUpload !== 'none')) {
-        throw new Error('An isolated cache decision requires a valid scope and cannot publish Artifacts.');
-    }
-    if ((artifactUpload === 'workspace') !== (writeAllowed && cacheScope === undefined)) {
-        throw new Error(`Trust decision artifact_upload=${artifactUpload} contradicts write_allowed=${writeAllowed}`);
-    }
-    if (artifactUpload === 'run' && (actualRequested === 'stage' || actualRequested === 'publish')) {
-        throw new Error(`Trust decision may not turn a refused ${actualRequested} request into run-scoped Artifact uploads`);
+        || !/^(pr|branch|queue|agent)-[a-f0-9]{32}$/.test(cacheScope))) {
+        throw new Error('An isolated cache decision requires a valid scope.');
     }
     if (actualRequested === 'restore' && resolved !== 'restore') {
         throw new Error('Trust decision may not turn a restore request into a write decision');
@@ -108749,7 +108728,6 @@ function validateTrustDecision(value, requested, forcedSource) {
         status,
         reason,
         write_allowed: writeAllowed,
-        artifact_upload: artifactUpload,
         ...(cacheScope === undefined ? {} : { cache_scope: cacheScope }),
         detail: stringField(decision, 'detail'),
         next_step: stringField(decision, 'next_step'),
@@ -108965,7 +108943,6 @@ function normalizeMode(value) {
     const normalized = (value || 'archive').trim().toLowerCase();
     switch (normalized) {
         case 'archive':
-        case 'artifact':
         case 'docker':
         case 'buildkit':
         case 'bazel':
@@ -108988,7 +108965,7 @@ function normalizeMode(value) {
         case 'ci':
             return normalized;
         default:
-            throw new Error(`Unsupported mode "${value}". Expected archive, ci, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
+            throw new Error(`Unsupported mode "${value}". Expected archive, ci, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
     }
 }
 function modes_resolveModeSpec(mode) {
@@ -109005,185 +108982,7 @@ function isReapiMode(mode) {
     return reapiModes.some(candidate => candidate === mode);
 }
 
-;// ./dist/core/artifacts.js
-/* unused harmony import specifier */ var artifacts_core;
-/* unused harmony import specifier */ var artifacts_path;
-/* unused harmony import specifier */ var artifacts_execBoringCache;
-
-
-
-const INPUT_NAMES = [
-    'artifact-command', 'artifact-path', 'artifact-name', 'artifact-id',
-    'artifact-workspace', 'artifact-retention-days', 'artifact-include-hidden',
-];
-const MAX_OUTPUT_BYTES = (/* unused pure expression or super */ null && (10 * 1024 * 1024));
-const MAX_INVENTORY_PAGES = 100;
-function getArtifactInputs(mode) {
-    if (mode !== 'artifact') {
-        const supplied = INPUT_NAMES.filter((name) => {
-            const value = getInput(name);
-            return value && !(name === 'artifact-include-hidden' && value === 'false');
-        });
-        if (supplied.length)
-            throw new Error(`${supplied.join(', ')} requires mode: artifact.`);
-        return undefined;
-    }
-    const command = getInput('artifact-command');
-    if (command !== 'push' && command !== 'pull') {
-        throw new Error('mode: artifact requires artifact-command: push or pull.');
-    }
-    const inputs = {
-        command,
-        paths: getInput('artifact-path').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
-        name: getInput('artifact-name'),
-        id: getInput('artifact-id'),
-        workspace: getInput('artifact-workspace'),
-        retentionDays: getInput('artifact-retention-days'),
-        includeHidden: getBooleanInput('artifact-include-hidden'),
-    };
-    if (getInput('cache-profiles') || getInput('proxy-port') ||
-        ['save-always', 'lookup-only', 'fail-on-cache-miss', 'fail-on-cache-error'].some((name) => getBooleanInput(name))) {
-        throw new Error('Artifact transfers run in this step and fail on errors; cache profiles, proxy ports, and cache lifecycle flags do not apply.');
-    }
-    if (command === 'push') {
-        if (!inputs.paths.length)
-            throw new Error('Artifact push requires artifact-path.');
-        if (inputs.id)
-            throw new Error('artifact-id is only valid for artifact-command: pull.');
-        if (inputs.retentionDays && !/^(?:[1-9]\d?|[1-3]\d{2}|400)$/.test(inputs.retentionDays)) {
-            throw new Error('artifact-retention-days must be an integer from 1 to 400.');
-        }
-    }
-    else {
-        if (Boolean(inputs.id) === Boolean(inputs.name)) {
-            throw new Error('Artifact pull requires exactly one of artifact-id or artifact-name.');
-        }
-        if (inputs.id && !/^art_[A-Za-z0-9]+$/.test(inputs.id)) {
-            throw new Error('artifact-id must be an immutable art_... ID.');
-        }
-        if (inputs.paths.length > 1)
-            throw new Error('Artifact pull accepts one destination in artifact-path.');
-        if (inputs.retentionDays || inputs.includeHidden) {
-            throw new Error('Artifact retention and hidden-file selection apply only to artifact-command: push.');
-        }
-    }
-    return inputs;
-}
-async function artifactJson(args) {
-    const stdout = [];
-    let stderr = '';
-    let bytes = 0;
-    const status = await artifacts_execBoringCache(['artifact', ...args, '--json'], {
-        silent: true,
-        ignoreReturnCode: true,
-        listeners: {
-            stdout: (data) => {
-                bytes += data.length;
-                if (bytes <= MAX_OUTPUT_BYTES)
-                    stdout.push(data);
-            },
-            stderr: (data) => { stderr = `${stderr}${data.toString()}`.slice(-8000); },
-        },
-    });
-    if (status !== 0)
-        throw new Error(`Artifact ${args[0]} failed (exit ${status}).${stderr.trim() ? ` ${stderr.trim()}` : ''}`);
-    if (bytes > MAX_OUTPUT_BYTES)
-        throw new Error('Artifact CLI response exceeds the supported size.');
-    let result;
-    try {
-        result = JSON.parse(Buffer.concat(stdout).toString('utf8'));
-    }
-    catch {
-        throw new Error('Artifact CLI returned invalid JSON.');
-    }
-    if (!result || result.schema_version !== 1)
-        throw new Error('Artifact CLI returned an unsupported response schema.');
-    return result;
-}
-async function resolveArtifactId(inputs, workspaceArgs) {
-    if (inputs.id)
-        return inputs.id;
-    const runId = process.env.GITHUB_RUN_ID;
-    const attempt = process.env.GITHUB_RUN_ATTEMPT;
-    if (!runId || !attempt)
-        throw new Error('Artifact name lookup requires GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT; use artifact-id outside a workflow run.');
-    let selected;
-    for (let page = 1; page <= MAX_INVENTORY_PAGES; page++) {
-        const result = await artifactJson(['list', '--name', inputs.name, '--limit', '100', '--page', String(page), ...workspaceArgs]);
-        if (!Array.isArray(result.artifacts) || result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0) {
-            throw new Error('Artifact CLI returned an invalid inventory.');
-        }
-        for (const artifact of result.artifacts) {
-            if (artifact.name === inputs.name && artifact.status === 'ready' && artifact.source_type === 'cli' &&
-                artifact.source_run_id === runId && String(artifact.source_context?.run_attempt) === attempt) {
-                if (selected)
-                    throw new Error('More than one ready artifact matches this name, run, and attempt; use artifact-id.');
-                if (!/^art_[A-Za-z0-9]+$/.test(artifact.id))
-                    throw new Error('Artifact inventory returned an invalid ID.');
-                selected = artifact.id;
-            }
-        }
-        if (page * 100 >= result.total) {
-            if (!selected)
-                throw new Error('No ready artifact matches this name, run, and attempt; use the upload artifact-id for another run.');
-            return selected;
-        }
-    }
-    throw new Error('Artifact name lookup exceeded 10,000 entries; use the upload artifact-id.');
-}
-async function transferArtifact(inputs) {
-    const workspaceArgs = inputs.workspace ? ['--workspace', inputs.workspace] : [];
-    let args;
-    let selectedId = '';
-    if (inputs.command === 'push') {
-        args = ['push', ...workspaceArgs];
-        if (inputs.name)
-            args.push('--name', inputs.name);
-        if (inputs.retentionDays)
-            args.push('--retention-days', inputs.retentionDays);
-        if (inputs.includeHidden)
-            args.push('--include-hidden');
-        // Absolute paths also keep option-shaped filenames literal. The CLI owns glob expansion.
-        args.push(...inputs.paths.map((value) => artifacts_path.resolve(value)));
-    }
-    else {
-        selectedId = await resolveArtifactId(inputs, workspaceArgs);
-        args = ['pull', selectedId, ...workspaceArgs];
-        if (inputs.paths[0])
-            args.push(artifacts_path.resolve(inputs.paths[0]));
-    }
-    const result = await artifactJson(args);
-    const receipt = result.artifact;
-    if (!receipt || !/^art_[A-Za-z0-9]+$/.test(receipt.id) || receipt.status !== 'ready' ||
-        !/^sha256:[a-f0-9]{64}$/.test(receipt.content_digest) || (selectedId && receipt.id !== selectedId)) {
-        throw new Error('Artifact CLI did not return the expected ready artifact receipt.');
-    }
-    if (inputs.command === 'pull' && (typeof result.destination !== 'string' || !result.destination)) {
-        throw new Error('Artifact pull did not return its completed destination.');
-    }
-    const scope = receipt.write_scope === 'run' || receipt.write_scope === 'workspace' ? receipt.write_scope : undefined;
-    artifacts_core.setOutput('artifact-id', receipt.id);
-    artifacts_core.setOutput('artifact-digest', receipt.content_digest);
-    if (scope)
-        artifacts_core.setOutput('artifact-scope', scope);
-    if (inputs.command === 'pull')
-        artifacts_core.setOutput('artifact-download-path', artifacts_path.resolve(result.destination));
-    artifacts_core.info(`Artifact ${receipt.id} ${inputs.command === 'push' ? 'uploaded' : 'downloaded'}.`);
-    if (inputs.command === 'push' && scope === 'run') {
-        artifacts_core.warning(`Artifact ${receipt.id} can be read only by jobs in this workflow run, because this job is restore-only.`);
-    }
-    return {
-        operation: inputs.command,
-        artifact_id: receipt.id,
-        artifact_digest: receipt.content_digest,
-        artifact_status: receipt.status,
-        ...(scope ? { artifact_scope: scope } : {}),
-        ...(inputs.command === 'pull' ? { destination: artifacts_path.resolve(result.destination) } : {}),
-    };
-}
-
 ;// ./dist/core/action-inputs.js
-
 
 
 
@@ -109207,10 +109006,9 @@ function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: getInput('cli-version') || 'v1.59.0',
+        cliVersion: getInput('cli-version') || 'v1.60.0',
         cliPlatform: getInput('cli-platform'),
         mode,
-        artifact: getArtifactInputs(mode),
         workingDirectory: external_path_namespaceObject.resolve(getInput('working-directory') || '.'),
         trustPolicy: normalizeTrustPolicy(getInput('trust-policy') || 'auto'),
         readOnly: false,
@@ -111963,14 +111761,12 @@ async function runWrappedCargoCommand(input) {
 
 
 async function runGhaRestore(plan, inputs) {
-    modes_gha_core.notice('mode: gha configures direct clients. On standard GitHub runners, later official cache and artifact Actions still use GitHub storage. Use mode: artifact for BoringCache uploads and downloads.');
+    modes_gha_core.notice('mode: gha configures direct clients. On standard GitHub runners, later official cache Actions still use GitHub storage. Use mode: archive with cache-profiles when BoringCache must own those bytes on a standard GitHub-hosted runner.');
     const requestedPort = await gha_resolvePreferredPort(inputs.proxyPort, 'proxy-port');
     const identity = gha_resolveGitHubCacheIdentity();
     const adapter = await gha_startGhaAdapter({
         workspace: plan.workspace,
         repositoryId: identity.repositoryId,
-        workflowRunBackendId: identity.workflowRunBackendId,
-        workflowJobRunBackendId: identity.workflowJobRunBackendId,
         scope: identity.scope,
         readScopes: identity.readScopes,
         port: requestedPort,
@@ -112093,8 +111889,6 @@ async function runModeRestore(plan, inputs) {
     switch (plan.mode) {
         case 'ci':
             throw new Error('Hosted jobs use the CLI job lifecycle.');
-        case 'artifact':
-            throw new Error('Artifact transfers must run through the synchronous Artifact lifecycle.');
         case 'docker':
             return mode_handlers_runDockerRestore(plan, inputs);
         case 'buildkit':
@@ -112136,7 +111930,6 @@ async function runModeRestore(plan, inputs) {
 async function runModeSave(mode, options = {}) {
     switch (mode) {
         case 'ci':
-        case 'artifact':
             return;
         case 'docker':
             await runDockerSave(options);
@@ -112337,10 +112130,6 @@ async function run() {
         await checkWorkloadIdentity();
         if (!resolvedMode) {
             routineInfo('Post step skipped: the main step did not create a lifecycle plan.');
-            return;
-        }
-        if (resolvedMode === 'artifact') {
-            routineInfo('Post step skipped: the artifact transfer ran in the main Action step.');
             return;
         }
         const inputs = getInputs();

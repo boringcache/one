@@ -8,8 +8,6 @@ export async function runModeRestore(plan, inputs) {
     switch (plan.mode) {
         case 'ci':
             throw new Error('Hosted jobs use the CLI job lifecycle.');
-        case 'artifact':
-            throw new Error('Artifact transfers must run through the synchronous Artifact lifecycle.');
         case 'docker':
             return runDockerRestore(plan, inputs);
         case 'buildkit':
@@ -51,7 +49,6 @@ export async function runModeRestore(plan, inputs) {
 export async function runModeSave(mode, options = {}) {
     switch (mode) {
         case 'ci':
-        case 'artifact':
             return;
         case 'docker':
             await runDockerSave(options);

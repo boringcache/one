@@ -6,7 +6,6 @@ import * as path from 'path';
 import { hasBrokeredWorkloadIdentity } from './core/auth';
 import { archiveRunArgs } from './core/plan';
 import { startHostedJob } from './modes/ci';
-import { transferArtifact } from './core/artifacts';
 import { removeWorkloadCredentials, startWorkloadIdentity, stopWorkloadIdentity, WorkloadSessionStartError, } from './core/workload-identity';
 import { applyTrustEnvPolicy, applyCliPlanEnv, actionEvidenceProductRefs, actionErrorMessage, buildActionTrustState, buildPlan, cacheUnavailablePhaseSummary, ensureBoringCache, ensureCiRunStartedAt, ensureXcodePlugin, execBoringCache, getActionState, getInputs, loadDiagnosticsConfig, SAVE_ALWAYS_ENVIRONMENT, prepareCandidateReceiptFile, publishCandidateOutputs, readLogTail, resolveCliCapabilityVersion, resolveTrustDecision, restorePhaseSummary, runDiagnosticsGroup, saveActionState, writeActionEvidence, writeActionFailureEvidence, } from './utils';
 import { DockerBuildFailure, runModeRestore } from './mode-handlers';
@@ -114,7 +113,7 @@ async function startWorkloadSession(inputs) {
         return true;
     }
     catch (error) {
-        if (!(error instanceof WorkloadSessionStartError) || inputs.failOnCacheError || inputs.failOnCacheMiss || inputs.artifact) {
+        if (!(error instanceof WorkloadSessionStartError) || inputs.failOnCacheError || inputs.failOnCacheMiss) {
             throw error;
         }
         await stopWorkloadIdentity();
@@ -132,18 +131,12 @@ export async function run() {
     let failureOperation = 'restore';
     try {
         ensureCiRunStartedAt();
-        if (core.getInput('mode').trim().toLowerCase() === 'artifact')
-            failureOperation = 'artifact transfer';
         const inputs = getInputs();
         if (inputs.savePolicy === 'always') {
             core.exportVariable(SAVE_ALWAYS_ENVIRONMENT, 'true');
         }
         if (inputs.mode === 'ci') {
             failureOperation = 'ci start';
-            process.chdir(inputs.workingDirectory);
-        }
-        if (inputs.artifact) {
-            failureOperation = `artifact ${inputs.artifact.command}`;
             process.chdir(inputs.workingDirectory);
         }
         restoreFailureContext = {
@@ -181,7 +174,7 @@ export async function run() {
         if (inputs.mode === 'ci' && inputs.trustPolicy === 'stage') {
             throw new Error('Use a dedicated cache mode for staging.');
         }
-        let trustDecision = await resolveTrustDecision(inputs.artifact?.command === 'pull' || restoreJob ? 'restore' : inputs.trustPolicy);
+        let trustDecision = await resolveTrustDecision(restoreJob ? 'restore' : inputs.trustPolicy);
         const expectedScope = { pull_request: 'pr-', push: 'branch-', merge_group: 'queue-',
             issues: 'agent-', issue_comment: 'agent-', pull_request_review: 'agent-', pull_request_review_comment: 'agent-' }[process.env.GITHUB_EVENT_NAME || ''];
         if (inputs.mode === 'ci' && trustDecision.write_allowed && ((pullRequest && !trustDecision.cache_scope)
@@ -189,6 +182,12 @@ export async function run() {
             trustDecision = await resolveTrustDecision('restore');
         }
         applyTrustEnvPolicy(trustDecision);
+        if (!trustDecision.write_allowed
+            && inputs.trustPolicy === 'auto'
+            && inputs.savePolicy !== 'never'
+            && trustDecision.detail) {
+            core.info(`BoringCache restore-only: ${trustDecision.detail}`);
+        }
         const trustState = buildActionTrustState(trustDecision);
         const effectiveInputs = {
             ...inputs,
@@ -209,27 +208,6 @@ export async function run() {
                 working_directory: inputs.workingDirectory,
                 trust_state: trustState,
                 mode_evidence: { started },
-            }, actionEvidenceProductRefs(inputs.cliVersion));
-            return;
-        }
-        if (inputs.artifact) {
-            if (inputs.artifact.command === 'push' && trustDecision.artifact_upload === 'none') {
-                throw new Error(`Artifact upload denied: ${trustDecision.detail}`);
-            }
-            saveActionState('resolved-mode', 'artifact');
-            const evidence = await transferArtifact(inputs.artifact);
-            writeActionEvidence('restore', {
-                phase_status: 'completed',
-                phase_summary: {
-                    status: 'completed',
-                    headline: inputs.artifact.command === 'push' ? 'Artifact uploaded' : 'Artifact downloaded',
-                    detail: `Artifact ${evidence.artifact_id} is ready.`,
-                    next_step: '',
-                },
-                mode: 'artifact',
-                working_directory: inputs.workingDirectory,
-                mode_evidence: evidence,
-                trust_state: trustState,
             }, actionEvidenceProductRefs(inputs.cliVersion));
             return;
         }

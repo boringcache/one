@@ -2,7 +2,6 @@ export function normalizeMode(value) {
     const normalized = (value || 'archive').trim().toLowerCase();
     switch (normalized) {
         case 'archive':
-        case 'artifact':
         case 'docker':
         case 'buildkit':
         case 'bazel':
@@ -25,7 +24,7 @@ export function normalizeMode(value) {
         case 'ci':
             return normalized;
         default:
-            throw new Error(`Unsupported mode "${value}". Expected archive, ci, artifact, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
+            throw new Error(`Unsupported mode "${value}". Expected archive, ci, docker, buildkit, bazel, bazel-reapi, moon, pants, buck2, sbt, cargo, ccache, gha, go, gradle, maven, nix, nx, sccache, turbo, or xcode.`);
     }
 }
 export function resolveModeSpec(mode) {

@@ -10,7 +10,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { saveImmutableToolCache, withToolCacheOutput } from './action-cache';
 const TOOL_NAME = 'boringcache';
-const CANONICAL_RELEASES_BASE = 'https://artifacts.boringcache.com/releases/cli';
 const GITHUB_RELEASES_BASE = 'https://github.com/boringcache/cli/releases/download';
 /**
  * A runner image that preinstalls the CLI writes one SHA256SUMS line for the
@@ -277,11 +276,12 @@ function getPlatformInfo(platformOverride) {
 }
 function getReleaseAssetUrls(version, assetName) {
     const githubUrl = `${GITHUB_RELEASES_BASE}/${version}/${assetName}`;
-    if (!/^v\d+\.\d+\.\d+$/.test(version)) {
+    const customOrigin = (process.env.BORINGCACHE_RELEASE_ORIGIN || '').trim().replace(/\/+$/, '');
+    if (!customOrigin || !/^v\d+\.\d+\.\d+$/.test(version)) {
         return [githubUrl];
     }
     return [
-        `${CANONICAL_RELEASES_BASE}/${version}/${assetName}`,
+        `${customOrigin}/releases/cli/${version}/${assetName}`,
         githubUrl,
     ];
 }
