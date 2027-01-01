@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [1.61.0] - 2027-01-01
+
+### Changed
+
+- One installs CLI v1.61.0 by default.
+- The bundled `@isaacs/nonrecursive-glob-match` is updated to 1.1.15, which fixes
+  some glob patterns that did not match files they should match.
+
 ## [1.60.0] - 2026-12-30
 
 ### Changed
@@ -626,7 +635,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install BoringCache CLI `v1.19.6` by default.
 
-[Unreleased]: https://github.com/boringcache/one/compare/v1.60.0...HEAD
+[Unreleased]: https://github.com/boringcache/one/compare/v1.61.0...HEAD
+[1.61.0]: https://github.com/boringcache/one/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/boringcache/one/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/boringcache/one/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/boringcache/one/compare/v1.57.0...v1.58.0

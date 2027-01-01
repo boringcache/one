@@ -21,7 +21,7 @@ export function getInputs() {
     const diagnosticsLogLines = normalizeDiagnosticsLogLines('40');
     const resolvedDiagnostics = loadDiagnosticsConfig({ diagnostics, diagnosticsLogLines });
     return {
-        cliVersion: core.getInput('cli-version') || 'v1.60.0',
+        cliVersion: core.getInput('cli-version') || 'v1.61.0',
         cliPlatform: core.getInput('cli-platform'),
         mode,
         workingDirectory: path.resolve(core.getInput('working-directory') || '.'),
